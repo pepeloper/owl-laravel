@@ -1,0 +1,97 @@
+<?php
+
+return [
+
+    /*
+    |--------------------------------------------------------------------------
+    | Enabled
+    |--------------------------------------------------------------------------
+    |
+    | When null, Owl is enabled only when both the endpoint and the token are
+    | set and the app is not running in the "testing" environment. Set it to
+    | true or false to force it (an endpoint and a token are still required).
+    |
+    */
+
+    'enabled' => env('OWL_ENABLED'),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Collector
+    |--------------------------------------------------------------------------
+    |
+    | Base URL of the OpenTelemetry Collector's OTLP/HTTP receiver. Traces are
+    | posted to "{endpoint}/v1/traces" with "Authorization: Bearer {token}".
+    |
+    */
+
+    'endpoint' => env('OWL_ENDPOINT'),
+
+    'token' => env('OWL_TOKEN'),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Service
+    |--------------------------------------------------------------------------
+    |
+    | Reported as the "service.name" resource attribute. Defaults to the slug
+    | of the application name. "service.version" is only sent when set.
+    |
+    */
+
+    'service' => env('OWL_SERVICE'),
+
+    'version' => env('OWL_VERSION'),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Sampling
+    |--------------------------------------------------------------------------
+    |
+    | Fraction (0-1) of executions that are shipped. Executions that report an
+    | exception, return a 5xx, fail or exit with a non-zero code are always
+    | shipped, whatever the sample rate.
+    |
+    */
+
+    'sample_rate' => (float) env('OWL_SAMPLE_RATE', 1.0),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Limits
+    |--------------------------------------------------------------------------
+    |
+    | Maximum number of child spans (queries, outgoing HTTP calls) and
+    | exception events recorded per execution. Extra ones are counted in the
+    | root span's "owl.spans.dropped" attribute.
+    |
+    */
+
+    'max_spans' => (int) env('OWL_MAX_SPANS', 500),
+
+    'max_events' => 100,
+
+    /*
+    |--------------------------------------------------------------------------
+    | Ignored commands
+    |--------------------------------------------------------------------------
+    |
+    | Artisan commands that never start a trace, on top of the built-in list
+    | (queue:work, horizon*, schedule:run, octane*, tinker...). Wildcards are
+    | allowed.
+    |
+    */
+
+    'ignore_commands' => [],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Transport
+    |--------------------------------------------------------------------------
+    */
+
+    'timeout' => 2,
+
+    'connect_timeout' => 1,
+
+];

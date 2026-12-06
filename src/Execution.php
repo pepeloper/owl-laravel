@@ -1,0 +1,71 @@
+<?php
+
+namespace Pepeloper\Owl;
+
+/**
+ * One request, job or command: a root span plus its (capped) child spans.
+ */
+final class Execution
+{
+    public const REQUEST = 'request';
+
+    public const JOB = 'job';
+
+    public const COMMAND = 'command';
+
+    public const EXCEPTION = 'exception';
+
+    /** @var list<Span> */
+    public array $children = [];
+
+    public int $droppedSpans = 0;
+
+    public int $droppedEvents = 0;
+
+    public bool $failed = false;
+
+    /** Nested executions (Artisan::call, sync jobs...) that belong to this one. */
+    public int $nested = 0;
+
+    /** The queue job instance this execution belongs to, if any. */
+    public ?object $job = null;
+
+    /** @var array<int, array{key: string, span: Span}> In-flight outgoing HTTP requests. */
+    public array $pendingRequests = [];
+
+    public function __construct(
+        public readonly string $type,
+        public readonly Span $root,
+        public readonly bool $sampled,
+        public readonly float $sampleRate,
+    ) {}
+
+    public function child(string $name, int $kind, int $start, int $maxSpans): ?Span
+    {
+        if (count($this->children) >= $maxSpans) {
+            $this->droppedSpans++;
+
+            return null;
+        }
+
+        return $this->children[] = new Span(
+            $this->root->traceId,
+            Span::newSpanId(),
+            $this->root->spanId,
+            $name,
+            $kind,
+            $start,
+        );
+    }
+
+    public function fail(?string $message = null): void
+    {
+        $this->failed = true;
+        $this->root->setError($message);
+    }
+
+    public function shouldShip(): bool
+    {
+        return $this->sampled || $this->failed;
+    }
+}

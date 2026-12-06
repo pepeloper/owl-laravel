@@ -1,0 +1,50 @@
+{
+    "name": "pepeloper/owl-laravel",
+    "description": "Ships Laravel requests, jobs, commands, queries, outgoing HTTP calls and exceptions to Owl as OTLP/HTTP JSON traces.",
+    "type": "library",
+    "license": "MIT",
+    "keywords": ["laravel", "observability", "opentelemetry", "otlp", "tracing"],
+    "require": {
+        "php": "^8.3",
+        "illuminate/console": "^12.0|^13.0",
+        "illuminate/contracts": "^12.0|^13.0",
+        "illuminate/database": "^12.0|^13.0",
+        "illuminate/http": "^12.0|^13.0",
+        "illuminate/queue": "^12.0|^13.0",
+        "illuminate/support": "^12.0|^13.0"
+    },
+    "require-dev": {
+        "laravel/pint": "^1.20",
+        "orchestra/testbench": "^10.0|^11.0",
+        "pestphp/pest": "^4.0|^5.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Pepeloper\\Owl\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Pepeloper\\Owl\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Pepeloper\\Owl\\OwlServiceProvider"
+            ]
+        }
+    },
+    "scripts": {
+        "test": "pest",
+        "lint": "pint"
+    },
+    "config": {
+        "sort-packages": true,
+        "allow-plugins": {
+            "pestphp/pest-plugin": true
+        }
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}
