@@ -1,0 +1,89 @@
+<?php
+
+use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Route;
+
+class IgnoredByOwlTestException extends RuntimeException {}
+
+it('adds reported exceptions to the request as span events', function () {
+    $line = __LINE__ + 1;
+    Route::get('/boom', fn () => throw new RuntimeException('Kaboom'));
+
+    $this->get('/boom')->assertServerError();
+
+    $roots = $this->transport->roots();
+    expect($roots)->toHaveCount(1);
+
+    $root = $roots[0];
+    expect($root['status'])->toBe(['code' => 2, 'message' => RuntimeException::class])
+        ->and($root['events'])->toHaveCount(1);
+
+    $event = $root['events'][0];
+    expect($event['name'])->toBe('exception')
+        ->and((int) $event['timeUnixNano'])->toBeGreaterThanOrEqual((int) $root['startTimeUnixNano'])
+        ->and($event['attrs']['exception.type'])->toBe(RuntimeException::class)
+        ->and($event['attrs']['exception.message'])->toBe('Kaboom')
+        ->and($event['attrs']['code.file.path'])->toBe(__FILE__)
+        ->and($event['attrs']['code.line.number'])->toBe($line)
+        ->and($event['attrs']['exception.stacktrace'])->toStartWith('#0 '.__FILE__."({$line})");
+
+    $frames = json_decode($event['attrs']['owl.exception.frames'], true);
+
+    expect($frames)->toBeArray()->not->toBeEmpty()
+        ->and(count($frames))->toBeLessThanOrEqual(50)
+        ->and($frames[0])->toMatchArray(['file' => __FILE__, 'line' => $line, 'in_app' => true])
+        ->and(array_keys($frames[0]))->toBe(['file', 'line', 'class', 'function', 'in_app']);
+
+    $vendor = array_values(array_filter($frames, fn ($frame) => str_contains((string) $frame['file'], '/vendor/')));
+    expect($vendor)->not->toBeEmpty();
+
+    foreach ($vendor as $frame) {
+        expect($frame['in_app'])->toBeFalse();
+    }
+});
+
+it('ships exceptions reported outside an execution as standalone traces', function () {
+    report(new LogicException('Out of band'));
+
+    $roots = $this->transport->roots();
+    expect($roots)->toHaveCount(1);
+
+    expect($roots[0]['name'])->toBe(LogicException::class)
+        ->and($roots[0]['kind'])->toBe(1)
+        ->and($roots[0]['attrs']['owl.execution.type'])->toBe('exception')
+        ->and($roots[0]['status']['code'])->toBe(2)
+        ->and($roots[0]['events'][0]['attrs']['exception.message'])->toBe('Out of band');
+});
+
+it('respects dontReport', function () {
+    app(ExceptionHandler::class)->dontReport(IgnoredByOwlTestException::class);
+
+    report(new IgnoredByOwlTestException('Ignored'));
+
+    expect($this->transport->payloads)->toBeEmpty();
+});
+
+it('does not record the same exception twice', function () {
+    $e = new RuntimeException('Once');
+
+    report($e);
+    report($e);
+
+    expect($this->transport->roots())->toHaveCount(1);
+});
+
+it('strips bindings from query exception messages', function () {
+    try {
+        DB::select('select * from missing_table where email = ?', ['secret@example.com']);
+    } catch (QueryException $e) {
+        report($e);
+    }
+
+    $message = $this->transport->roots()[0]['events'][0]['attrs']['exception.message'];
+
+    expect($message)->toContain('missing_table')
+        ->and($message)->toContain('email = ?')
+        ->and($message)->not->toContain('secret@example.com');
+});
