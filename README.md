@@ -1,0 +1,154 @@
+# Owl for Laravel
+
+Sends traces from a Laravel app to Owl, a self-hosted observability panel. Requests, queued jobs, Artisan commands, database queries, outgoing HTTP calls and exceptions are captured and shipped as OTLP/HTTP JSON to an OpenTelemetry Collector, which writes them to ClickHouse.
+
+```
+Laravel app → owl-laravel → OTLP/HTTP JSON → OpenTelemetry Collector → ClickHouse → Owl
+```
+
+No OpenTelemetry extension or SDK is needed: the package builds the OTLP payload itself and depends only on `illuminate/*`.
+
+## Requirements
+
+- PHP 8.3+
+- Laravel 12 or 13
+
+## Installation
+
+The package is not on Packagist yet. Add a repository to your app's `composer.json`, either a local path:
+
+```json
+"repositories": [
+    { "type": "path", "url": "../owl-laravel" }
+]
+```
+
+or a Git repository once it is published:
+
+```json
+"repositories": [
+    { "type": "vcs", "url": "git@github.com:pepeloper/owl-laravel.git" }
+]
+```
+
+Then require it:
+
+```bash
+composer require pepeloper/owl-laravel:@dev
+```
+
+The service provider is auto-discovered. Optionally publish the config file:
+
+```bash
+php artisan vendor:publish --tag=owl-config
+```
+
+## Configuration
+
+```dotenv
+OWL_ENDPOINT=http://127.0.0.1:4318
+OWL_TOKEN=your-collector-token
+```
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `OWL_ENDPOINT` | | Collector OTLP/HTTP base URL. Traces are posted to `{endpoint}/v1/traces`. |
+| `OWL_TOKEN` | | Sent as `Authorization: Bearer <token>`. |
+| `OWL_ENABLED` | see below | Force Owl on or off. |
+| `OWL_SERVICE` | slug of `APP_NAME` | `service.name` resource attribute. |
+| `OWL_VERSION` | | `service.version` resource attribute (omitted when empty). |
+| `OWL_SAMPLE_RATE` | `1.0` | Fraction (0–1) of executions shipped. |
+| `OWL_MAX_SPANS` | `500` | Maximum child spans per execution. |
+
+Owl is enabled when both `OWL_ENDPOINT` and `OWL_TOKEN` are set and the app is not running in the `testing` environment. Set `OWL_ENABLED=true` to send traces from tests, or `OWL_ENABLED=false` to turn it off. When it is disabled the package registers no listeners or middleware, so it is safe to install in every app.
+
+`config/owl.php` also has `ignore_commands` (extra Artisan commands to skip, wildcards allowed), `max_events` and the HTTP timeouts.
+
+### Sampling
+
+The sampling decision is made when an execution starts. Executions that report an exception, return a 5xx, fail (jobs) or exit with a non-zero code (commands) are always shipped, with all their spans. Every root span carries `owl.sample_rate` so the panel can extrapolate counts.
+
+## What is captured
+
+Each request, job or command is one trace, with a root span and child spans.
+
+### Requests
+
+Root span of kind `SERVER`, named `{METHOD} {route uri}` (for example `GET /users/{user}`), or `{METHOD} {path}` when no route matched.
+
+Attributes: `owl.execution.type=request`, `http.request.method`, `http.route`, `url.path`, `http.response.status_code` and `user.id` when a user was authenticated. The status is `ERROR` for 5xx responses or when an exception was reported.
+
+The trace is shipped after the response has been sent, from the app's `terminating` callback.
+
+### Queued jobs
+
+Root span of kind `CONSUMER`, named after the job's display name (usually its class). It starts on `JobProcessing` and ends on `JobProcessed`, `JobExceptionOccurred` or `JobFailed`.
+
+Attributes: `owl.execution.type=job`, `messaging.destination.name` (queue), `messaging.message.id`, `owl.job.connection`, `owl.job.attempts` and `owl.job.status` (`processed`, `released` or `failed`). Failed jobs have status `ERROR`.
+
+Jobs on the `sync` connection that run inside a request, command or job are part of that execution. State is reset between jobs, so long-lived workers don't accumulate anything.
+
+### Artisan commands
+
+Root span of kind `INTERNAL`, named after the command, with `owl.execution.type=command` and `process.exit.code`. A non-zero exit code sets status `ERROR`.
+
+Long-running and interactive commands are never traced: `queue:work`, `queue:listen`, `horizon*`, `schedule:work`, `schedule:run`, `schedule:finish`, `octane:*`, `reverb:*`, `inertia:start-ssr`, `pail`, `tinker` and anything in `owl.ignore_commands`. Commands called from inside another execution (`Artisan::call()`) are part of it.
+
+### Database queries
+
+Child spans of kind `CLIENT`, named after the operation and main table (`SELECT users`), or `db.query` when the SQL can't be parsed. Attributes: `db.system.name`, `db.namespace`, `db.operation.name`, `db.collection.name`, `db.query.text` and `owl.db.connection`. The duration comes from Laravel's query time.
+
+### Outgoing HTTP calls
+
+Child spans of kind `CLIENT` from the Laravel HTTP client, named `{METHOD} {host}`. Attributes: `http.request.method`, `url.full` (without query string, fragment or credentials), `server.address`, `http.response.status_code`, and `error.type` on connection failures. 4xx and 5xx responses set the span status to `ERROR` without failing the execution.
+
+### Exceptions
+
+Every exception that goes through Laravel's exception handler (so `dontReport` is respected) becomes an `exception` span event on the current root span, and sets the root status to `ERROR`. Exceptions reported outside any execution are shipped as a standalone trace with `owl.execution.type=exception`.
+
+Event attributes: `exception.type`, `exception.message`, `exception.stacktrace`, `code.file.path`, `code.line.number` and `owl.exception.frames`, a JSON array (max 50) of `{file, line, class, function, in_app}` frames from the throw site outwards. Paths are relative to `base_path()`, and `in_app` is false for files under `vendor/`. Owl fingerprints issues from the exception type and the first in-app frame.
+
+### Limits
+
+Each execution keeps at most `max_spans` child spans (500) and `max_events` exception events (100). Anything beyond is counted in the root's `owl.spans.dropped` and `owl.events.dropped` attributes.
+
+### Resource attributes
+
+`service.name`, `service.version` (when set), `deployment.environment.name` (`APP_ENV`), `host.name`, `telemetry.sdk.name=owl-laravel`, `telemetry.sdk.language=php` and `telemetry.sdk.version`.
+
+## Privacy
+
+- Query bindings are never sent: `db.query.text` keeps the `?` placeholders. `QueryException` messages are rebuilt without the bindings.
+- Request and response bodies, headers, cookies and query strings are never sent.
+- Outgoing HTTP URLs are sent without their query string, fragment or credentials.
+- The authenticated user's ID is sent, but only when the app already loaded the user (Owl never triggers an auth query).
+- Exception messages are sent as they are, so avoid putting secrets in them. Stack traces include file, line, class and function names, never argument values.
+
+## Delivery
+
+One POST per execution, with a 1 second connect timeout and a 2 second total timeout. Owl never throws into your app. If the collector is unreachable it logs a single `debug` message and stops trying for 30 seconds.
+
+Owl uses its own HTTP client instance, so its calls don't show up as outgoing HTTP spans and are not affected by `Http::fake()` or `Http::preventStrayRequests()` in your tests.
+
+## Testing your app
+
+Nothing is sent in the `testing` environment unless `OWL_ENABLED=true`. To assert what would be sent, enable Owl in the test environment (with any endpoint and token) and bind the fake transport:
+
+```php
+use Pepeloper\Owl\Testing\FakeTransport;
+use Pepeloper\Owl\Transport\Transport;
+
+$this->app->instance(Transport::class, $transport = new FakeTransport);
+
+$this->get('/');
+
+expect($transport->roots()[0]['name'])->toBe('GET /');
+```
+
+## Development
+
+```bash
+composer install
+vendor/bin/pest
+vendor/bin/pint
+```
