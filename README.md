@@ -76,7 +76,7 @@ Each request, job or command is one trace, with a root span and child spans.
 
 Root span of kind `SERVER`, named `{METHOD} {route uri}` (for example `GET /users/{user}`), or `{METHOD} {path}` when no route matched.
 
-Attributes: `owl.execution.type=request`, `http.request.method`, `http.route`, `url.path`, `http.response.status_code` and `user.id` when a user was authenticated. The status is `ERROR` for 5xx responses or when an exception was reported.
+Attributes: `owl.execution.type=request`, `http.request.method`, `http.route`, `url.path`, `http.response.status_code`, and `user.id` / `user.name` when a user was already resolved. The status is `ERROR` for 5xx responses or when an exception was reported.
 
 The trace is shipped after the response has been sent, from the app's `terminating` callback.
 
@@ -86,7 +86,13 @@ Root span of kind `CONSUMER`, named after the job's display name (usually its cl
 
 Attributes: `owl.execution.type=job`, `messaging.destination.name` (queue), `messaging.message.id`, `owl.job.connection`, `owl.job.attempts` and `owl.job.status` (`processed`, `released` or `failed`). Failed jobs have status `ERROR`.
 
+When an async job is dispatched inside another execution, Owl records a `PRODUCER` child span on the dispatching trace and injects `owl` trace/user metadata into the job payload so the job span carries `owl.parent.trace_id`, `owl.parent.span_id`, `owl.parent.execution`, and the dispatching user.
+
 Jobs on the `sync` connection that run inside a request, command or job are part of that execution. State is reset between jobs, so long-lived workers don't accumulate anything.
+
+### Scheduled tasks
+
+Root span of kind `INTERNAL`, named after the task's description or normalized Artisan command, with `owl.execution.type=scheduled_task`, `owl.task.expression`, `owl.task.timezone`, `owl.task.mutex`, `owl.task.status` (`processed`, `failed` or `skipped`), and the scheduler flags (`without_overlapping`, `on_one_server`, `run_in_background`, `even_in_maintenance_mode`). Failed tasks attach their exception and set status `ERROR`.
 
 ### Artisan commands
 
@@ -106,7 +112,7 @@ Child spans of kind `CLIENT` from the Laravel HTTP client, named `{METHOD} {host
 
 Every exception that goes through Laravel's exception handler (so `dontReport` is respected) becomes an `exception` span event on the current root span, and sets the root status to `ERROR`. Exceptions reported outside any execution are shipped as a standalone trace with `owl.execution.type=exception`.
 
-Event attributes: `exception.type`, `exception.message`, `exception.stacktrace`, `code.file.path`, `code.line.number` and `owl.exception.frames`, a JSON array (max 50) of `{file, line, class, function, in_app}` frames from the throw site outwards. Paths are relative to `base_path()`, and `in_app` is false for files under `vendor/`. Owl fingerprints issues from the exception type and the first in-app frame.
+Event attributes: `exception.type`, `exception.message`, `exception.stacktrace`, `code.file.path`, `code.line.number`, `owl.exception.handled` (`true` for manually reported exceptions, `false` for uncaught failures), and `owl.exception.frames`, a JSON array (max 50) of `{file, line, class, function, in_app, snippet?}` frames from the throw site outwards. Source snippets (up to 9 lines of context) are included for the first 10 in-app frames. Paths are relative to `base_path()`, and `in_app` is false for files under `vendor/`. Owl fingerprints issues from the exception type and the first in-app frame.
 
 ### Limits
 

@@ -31,17 +31,36 @@ it('adds reported exceptions to the request as span events', function () {
 
     $frames = json_decode($event['attrs']['owl.exception.frames'], true);
 
-    expect($frames)->toBeArray()->not->toBeEmpty()
+    expect($event['attrs']['owl.exception.handled'])->toBeFalse()
+        ->and($frames)->toBeArray()->not->toBeEmpty()
         ->and(count($frames))->toBeLessThanOrEqual(50)
         ->and($frames[0])->toMatchArray(['file' => __FILE__, 'line' => $line, 'in_app' => true])
-        ->and(array_keys($frames[0]))->toBe(['file', 'line', 'class', 'function', 'in_app']);
+        ->and(array_keys($frames[0]))->toBe(['file', 'line', 'class', 'function', 'in_app', 'snippet'])
+        ->and($frames[0]['snippet']['start_line'])->toBeLessThanOrEqual($line)
+        ->and(implode("\n", $frames[0]['snippet']['lines']))->toContain("throw new RuntimeException('Kaboom')");
 
     $vendor = array_values(array_filter($frames, fn ($frame) => str_contains((string) $frame['file'], '/vendor/')));
     expect($vendor)->not->toBeEmpty();
 
     foreach ($vendor as $frame) {
-        expect($frame['in_app'])->toBeFalse();
+        expect($frame['in_app'])->toBeFalse()
+            ->and($frame)->not->toHaveKey('snippet');
     }
+});
+
+it('marks manually reported exceptions as handled', function () {
+    Route::get('/handled', function () {
+        report(new RuntimeException('Soft error'));
+
+        return 'ok';
+    });
+
+    $this->get('/handled')->assertOk();
+
+    $event = $this->transport->roots()[0]['events'][0];
+
+    expect($event['attrs']['exception.message'])->toBe('Soft error')
+        ->and($event['attrs']['owl.exception.handled'])->toBeTrue();
 });
 
 it('ships exceptions reported outside an execution as standalone traces', function () {

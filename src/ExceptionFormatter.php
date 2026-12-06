@@ -19,6 +19,12 @@ final class ExceptionFormatter
 
     private const MAX_MESSAGE_LENGTH = 4096;
 
+    private const MAX_SNIPPET_FRAMES = 10;
+
+    private const SNIPPET_RADIUS = 4;
+
+    private const MAX_LINE_LENGTH = 200;
+
     private string $basePath;
 
     public function __construct(string $basePath)
@@ -27,11 +33,11 @@ final class ExceptionFormatter
     }
 
     /**
-     * @return array<string, string|int>
+     * @return array<string, string|int|bool>
      */
-    public function attributes(Throwable $e): array
+    public function attributes(Throwable $e, bool $handled = true): array
     {
-        $frames = $this->frames($e);
+        $frames = array_slice($this->frames($e), 0, self::MAX_FRAMES);
 
         return [
             'exception.type' => $e::class,
@@ -39,8 +45,9 @@ final class ExceptionFormatter
             'exception.stacktrace' => $this->stacktrace($e),
             'code.file.path' => $this->relative($e->getFile()),
             'code.line.number' => $e->getLine(),
+            'owl.exception.handled' => $handled,
             'owl.exception.frames' => json_encode(
-                array_slice($frames, 0, self::MAX_FRAMES),
+                $this->withSnippets($frames),
                 JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE,
             ),
         ];
@@ -146,5 +153,80 @@ final class ExceptionFormatter
         $path = str_replace('\\', '/', $path);
 
         return str_starts_with($path, 'vendor/') || str_contains($path, '/vendor/');
+    }
+
+    /**
+     * Attach small source snippets to the first in-app frames (or the throw frame
+     * when none are in-app).
+     *
+     * @param  list<array{file: string|null, line: int|null, class: string|null, function: string|null, in_app: bool}>  $frames
+     * @return list<array<string, mixed>>
+     */
+    private function withSnippets(array $frames): array
+    {
+        $files = [];
+        $attached = 0;
+        $hasInApp = false;
+
+        foreach ($frames as $frame) {
+            if ($frame['in_app']) {
+                $hasInApp = true;
+                break;
+            }
+        }
+
+        foreach ($frames as $index => $frame) {
+            $shouldAttach = $attached < self::MAX_SNIPPET_FRAMES
+                && ($frame['in_app'] || (! $hasInApp && $index === 0));
+
+            if (! $shouldAttach || $frame['file'] === null || $frame['line'] === null || $frame['line'] < 1) {
+                continue;
+            }
+
+            $snippet = $this->snippet($frame['file'], $frame['line'], $files);
+
+            if ($snippet !== null) {
+                $frames[$index]['snippet'] = $snippet;
+                $attached++;
+            }
+        }
+
+        return $frames;
+    }
+
+    /**
+     * @param  array<string, list<string>|false>  $cache
+     * @return array{start_line: int, lines: list<string>}|null
+     */
+    private function snippet(string $file, int $line, array &$cache): ?array
+    {
+        $path = str_starts_with($file, '/') || str_starts_with($file, '\\') || preg_match('/^[A-Za-z]:[\\\\\/]/', $file) === 1
+            ? $file
+            : $this->basePath.$file;
+
+        if (! array_key_exists($path, $cache)) {
+            $cache[$path] = is_file($path) && is_readable($path)
+                ? (file($path, FILE_IGNORE_NEW_LINES) ?: false)
+                : false;
+        }
+
+        $all = $cache[$path];
+
+        if ($all === false || $line > count($all)) {
+            return null;
+        }
+
+        $start = max(1, $line - self::SNIPPET_RADIUS);
+        $end = min(count($all), $line + self::SNIPPET_RADIUS);
+        $lines = [];
+
+        for ($current = $start; $current <= $end; $current++) {
+            $lines[] = mb_strcut($all[$current - 1], 0, self::MAX_LINE_LENGTH, 'UTF-8');
+        }
+
+        return [
+            'start_line' => $start,
+            'lines' => $lines,
+        ];
     }
 }

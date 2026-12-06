@@ -4,6 +4,12 @@ namespace Pepeloper\Owl;
 
 use Illuminate\Console\Events\CommandFinished;
 use Illuminate\Console\Events\CommandStarting;
+use Illuminate\Console\Events\ScheduledBackgroundTaskFinished;
+use Illuminate\Console\Events\ScheduledTaskFailed;
+use Illuminate\Console\Events\ScheduledTaskFinished;
+use Illuminate\Console\Events\ScheduledTaskSkipped;
+use Illuminate\Console\Events\ScheduledTaskStarting;
+use Illuminate\Container\Container;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Http\Kernel as HttpKernel;
@@ -16,6 +22,7 @@ use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Queue\Events\Looping;
+use Illuminate\Queue\Queue;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
 use Pepeloper\Owl\Http\Middleware\TraceRequest;
@@ -24,6 +31,7 @@ use Pepeloper\Owl\Recorders\CommandRecorder;
 use Pepeloper\Owl\Recorders\JobRecorder;
 use Pepeloper\Owl\Recorders\OutgoingRequestRecorder;
 use Pepeloper\Owl\Recorders\QueryRecorder;
+use Pepeloper\Owl\Recorders\ScheduledTaskRecorder;
 use Pepeloper\Owl\Transport\HttpTransport;
 use Pepeloper\Owl\Transport\Transport;
 use Throwable;
@@ -110,12 +118,30 @@ class OwlServiceProvider extends ServiceProvider
         $events->listen(ResponseReceived::class, $http->received(...));
         $events->listen(ConnectionFailed::class, $http->failed(...));
 
-        $jobs = new JobRecorder($tracer);
+        $jobs = new JobRecorder($tracer, $this->app);
+        $this->app->instance(JobRecorder::class, $jobs);
         $events->listen(JobProcessing::class, $jobs->processing(...));
         $events->listen(JobProcessed::class, $jobs->processed(...));
         $events->listen(JobExceptionOccurred::class, $jobs->exceptionOccurred(...));
         $events->listen(JobFailed::class, $jobs->failed(...));
         $events->listen(Looping::class, $jobs->looping(...));
+
+        Queue::createPayloadUsing(static function (?string $connection, ?string $queue, array $payload): array {
+            $app = Container::getInstance();
+
+            if (! $app->bound(JobRecorder::class)) {
+                return [];
+            }
+
+            return $app->make(JobRecorder::class)->payload($connection, $queue, $payload);
+        });
+
+        $tasks = new ScheduledTaskRecorder($tracer, (string) config('app.timezone', 'UTC'));
+        $events->listen(ScheduledTaskStarting::class, $tasks->starting(...));
+        $events->listen(ScheduledTaskFinished::class, $tasks->finished(...));
+        $events->listen(ScheduledBackgroundTaskFinished::class, $tasks->backgroundFinished(...));
+        $events->listen(ScheduledTaskFailed::class, $tasks->failed(...));
+        $events->listen(ScheduledTaskSkipped::class, $tasks->skipped(...));
 
         $commands = new CommandRecorder($tracer, [...Owl::IGNORED_COMMANDS, ...($config['ignore_commands'] ?? [])]);
         $events->listen(CommandStarting::class, $commands->starting(...));
@@ -168,6 +194,9 @@ class OwlServiceProvider extends ServiceProvider
             'service.version' => filled($config['version'] ?? null) ? (string) $config['version'] : null,
             'deployment.environment.name' => $this->app->environment(),
             'host.name' => gethostname() ?: null,
+            'process.runtime.name' => 'php',
+            'process.runtime.version' => PHP_VERSION,
+            'owl.laravel.version' => $this->app->version(),
             'telemetry.sdk.name' => Owl::NAME,
             'telemetry.sdk.language' => 'php',
             'telemetry.sdk.version' => Owl::VERSION,

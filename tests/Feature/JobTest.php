@@ -4,6 +4,7 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Route;
 use Pepeloper\Owl\Tests\Fixtures\FailingJob;
 use Pepeloper\Owl\Tests\Fixtures\QueryingJob;
+use Pepeloper\Owl\Tests\Fixtures\User;
 
 it('traces a successful job run by a worker', function () {
     config(['queue.default' => 'database']);
@@ -47,7 +48,44 @@ it('traces a failed job once, with its exception', function () {
         ->and($root['status']['code'])->toBe(2)
         ->and($root['attrs']['owl.job.status'])->toBe('failed')
         ->and($root['events'])->toHaveCount(1)
-        ->and($root['events'][0]['attrs']['exception.message'])->toBe('The job broke');
+        ->and($root['events'][0]['attrs']['exception.message'])->toBe('The job broke')
+        ->and($root['events'][0]['attrs']['owl.exception.handled'])->toBeFalse();
+});
+
+it('links queued jobs back to the request and user that dispatched them', function () {
+    config(['queue.default' => 'database']);
+    $user = User::create(['name' => 'Pepe', 'email' => 'pepe@example.com']);
+
+    Route::post('/orders', function () {
+        QueryingJob::dispatch()->onQueue('orders');
+
+        return 'queued';
+    });
+
+    $this->actingAs($user)->post('/orders')->assertOk();
+
+    Artisan::call('queue:work', ['--once' => true, '--queue' => 'orders']);
+
+    $roots = $this->transport->roots();
+    expect($roots)->toHaveCount(2);
+
+    [$request, $job] = $roots;
+    $dispatchSpans = array_values(array_filter(
+        $this->transport->childrenOf($request),
+        fn (array $span) => ($span['attrs']['owl.span.type'] ?? null) === 'job_dispatch',
+    ));
+
+    expect($dispatchSpans)->toHaveCount(1)
+        ->and($dispatchSpans[0]['kind'])->toBe(4)
+        ->and($dispatchSpans[0]['name'])->toBe('dispatch '.QueryingJob::class)
+        ->and($job['attrs'])->toMatchArray([
+            'owl.execution.type' => 'job',
+            'owl.parent.trace_id' => $request['traceId'],
+            'owl.parent.span_id' => $dispatchSpans[0]['spanId'],
+            'owl.parent.execution' => 'POST /orders',
+            'user.id' => (string) $user->id,
+            'user.name' => 'Pepe',
+        ]);
 });
 
 it('traces sync jobs dispatched outside an execution', function () {

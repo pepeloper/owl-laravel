@@ -25,6 +25,9 @@ final class Tracer
     /** @var WeakMap<Throwable, true> */
     private WeakMap $recorded;
 
+    /** @var WeakMap<Throwable, true> */
+    private WeakMap $unhandled;
+
     /**
      * @param  Closure(): Transport  $transport
      */
@@ -38,11 +41,17 @@ final class Tracer
         private readonly int $maxEvents = 100,
     ) {
         $this->recorded = new WeakMap;
+        $this->unhandled = new WeakMap;
     }
 
     public function current(): ?Execution
     {
         return $this->current;
+    }
+
+    public function lingering(): ?Execution
+    {
+        return $this->lingering;
     }
 
     public function now(): int
@@ -116,11 +125,39 @@ final class Tracer
     }
 
     /**
+     * Mark an exception as unhandled (escaping a request, job, command or task).
+     */
+    public function markUnhandled(Throwable $e): void
+    {
+        $this->unhandled[$e] = true;
+
+        foreach ([$this->current, $this->lingering] as $execution) {
+            if ($execution === null) {
+                continue;
+            }
+
+            foreach ($execution->root->events as $index => $event) {
+                if (
+                    $event['name'] === 'exception'
+                    && ($event['attributes']['exception.type'] ?? null) === $e::class
+                    && ($event['attributes']['code.line.number'] ?? null) === $e->getLine()
+                ) {
+                    $execution->root->events[$index]['attributes']['owl.exception.handled'] = false;
+                }
+            }
+        }
+    }
+
+    /**
      * Attach a reported exception to the current execution, or ship it as a
      * standalone trace when nothing is being traced.
      */
-    public function recordException(Throwable $e): void
+    public function recordException(Throwable $e, ?bool $handled = null): void
     {
+        if ($handled === false) {
+            $this->markUnhandled($e);
+        }
+
         if (isset($this->recorded[$e])) {
             return;
         }
@@ -128,20 +165,23 @@ final class Tracer
         $this->recorded[$e] = true;
 
         if ($this->current === null && $this->lingering !== null) {
-            $this->addException($this->lingering, $e);
+            $isHandled = $handled ?? false;
+            $this->addException($this->lingering, $e, $isHandled);
             $this->flushLingering();
 
             return;
         }
 
+        $isHandled = $handled ?? ! isset($this->unhandled[$e]);
+
         if ($this->current !== null) {
-            $this->addException($this->current, $e);
+            $this->addException($this->current, $e, $isHandled);
 
             return;
         }
 
         $execution = $this->start(Execution::EXCEPTION, $e::class, SpanKind::INTERNAL);
-        $this->addException($execution, $e);
+        $this->addException($execution, $e, $isHandled);
         $this->finish();
     }
 
@@ -157,7 +197,7 @@ final class Tracer
         }
     }
 
-    private function addException(Execution $execution, Throwable $e): void
+    private function addException(Execution $execution, Throwable $e, bool $handled): void
     {
         $execution->fail($e::class);
 
@@ -167,7 +207,7 @@ final class Tracer
             return;
         }
 
-        $execution->root->addEvent('exception', $this->clock->now(), $this->exceptions->attributes($e));
+        $execution->root->addEvent('exception', $this->clock->now(), $this->exceptions->attributes($e, $handled));
     }
 
     private function close(): Execution
@@ -182,6 +222,7 @@ final class Tracer
         $execution->children = array_values(array_filter($execution->children, fn (Span $span) => $span->end !== null));
         $execution->pendingRequests = [];
         $execution->job = null;
+        $execution->task = null;
 
         $root->setAttributes([
             'owl.sample_rate' => $execution->sampleRate,

@@ -11,6 +11,7 @@ use Pepeloper\Owl\Execution;
 use Pepeloper\Owl\SpanKind;
 use Pepeloper\Owl\Tracer;
 use Symfony\Component\HttpFoundation\Response;
+use Throwable;
 
 final class TraceRequest
 {
@@ -25,7 +26,12 @@ final class TraceRequest
     {
         $execution = $this->tracer->guard(fn () => $this->start($request));
 
-        $response = $next($request);
+        try {
+            $response = $next($request);
+        } catch (Throwable $e) {
+            $this->tracer->guard(fn () => $this->tracer->markUnhandled($e));
+            throw $e;
+        }
 
         if ($execution instanceof Execution && $response instanceof Response) {
             $this->tracer->guard(fn () => $this->record($execution, $request, $response));
@@ -67,10 +73,17 @@ final class TraceRequest
             $execution->root->name = "{$request->getMethod()} {$uri}";
         }
 
+        if (property_exists($response, 'exception') && $response->exception instanceof Throwable) {
+            $this->tracer->markUnhandled($response->exception);
+        }
+
+        $user = self::resolvedUser($this->app);
+
         $execution->root->setAttributes([
             'http.route' => $uri,
             'http.response.status_code' => $status,
-            'user.id' => $this->userId(),
+            'user.id' => $user['id'],
+            'user.name' => $user['name'],
         ]);
 
         if ($status >= 500) {
@@ -80,16 +93,36 @@ final class TraceRequest
 
     /**
      * Only reads a user the app already resolved: never triggers a query.
+     *
+     * @return array{id: string|null, name: string|null}
      */
-    private function userId(): ?string
+    public static function resolvedUser(Application $app): array
     {
-        if (! $this->app->resolved('auth')) {
-            return null;
+        if (! $app->resolved('auth')) {
+            return ['id' => null, 'name' => null];
         }
 
-        $guard = $this->app->make('auth')->guard();
+        $guard = $app->make('auth')->guard();
 
-        return $guard->hasUser() ? (string) $guard->user()->getAuthIdentifier() : null;
+        if (! $guard->hasUser()) {
+            return ['id' => null, 'name' => null];
+        }
+
+        $user = $guard->user();
+        $id = $user?->getAuthIdentifier();
+        $name = null;
+
+        if ($user !== null) {
+            $rawName = method_exists($user, 'getAttribute') ? $user->getAttribute('name') : ($user->name ?? null);
+            if (is_string($rawName) && $rawName !== '') {
+                $name = $rawName;
+            }
+        }
+
+        return [
+            'id' => $id !== null ? (string) $id : null,
+            'name' => $name,
+        ];
     }
 
     /**

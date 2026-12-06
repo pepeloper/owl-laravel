@@ -13,6 +13,8 @@ final class Execution
 
     public const COMMAND = 'command';
 
+    public const SCHEDULED_TASK = 'scheduled_task';
+
     public const EXCEPTION = 'exception';
 
     /** @var list<Span> */
@@ -29,6 +31,9 @@ final class Execution
 
     /** The queue job instance this execution belongs to, if any. */
     public ?object $job = null;
+
+    /** The scheduled task event this execution belongs to, if any. */
+    public ?object $task = null;
 
     /** @var array<int, array{key: string, span: Span}> In-flight outgoing HTTP requests. */
     public array $pendingRequests = [];

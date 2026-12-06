@@ -29,6 +29,7 @@ it('traces a request with its route, status, user and queries', function () {
             'url.path' => "/users/{$user->id}",
             'http.response.status_code' => 200,
             'user.id' => (string) $user->id,
+            'user.name' => 'Pepe',
         ]);
 
     $queries = $this->transport->childrenOf($root);
