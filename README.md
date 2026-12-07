@@ -56,7 +56,7 @@ OWL_TOKEN=your-collector-token
 | `OWL_TOKEN` | | Sent as `Authorization: Bearer <token>`. |
 | `OWL_ENABLED` | see below | Force Owl on or off. |
 | `OWL_SERVICE` | slug of `APP_NAME` | `service.name` resource attribute. |
-| `OWL_VERSION` | | `service.version` resource attribute (omitted when empty). |
+| `OWL_VERSION` | short git SHA | `service.version` resource attribute. See [Version](#version). |
 | `OWL_SAMPLE_RATE` | `1.0` | Fraction (0–1) of executions shipped. |
 | `OWL_MAX_SPANS` | `500` | Maximum child spans per execution. |
 | `OWL_LOGS` | `true` | Ship log messages as OTLP logs. |
@@ -64,6 +64,14 @@ OWL_TOKEN=your-collector-token
 | `OWL_MAX_LOGS` | `1000` | Maximum log records per execution. |
 
 Owl is enabled when both `OWL_ENDPOINT` and `OWL_TOKEN` are set and the app is not running in the `testing` environment. Set `OWL_ENABLED=true` to send traces from tests, or `OWL_ENABLED=false` to turn it off. When it is disabled the package registers no listeners or middleware, so it is safe to install in every app.
+
+### Version
+
+`service.version` tells Owl which deploy an issue first appeared in. When `OWL_VERSION` is empty, Owl uses the first 7 characters of the commit the app is checked out at (`9697bd6`), so it changes on every deploy without touching `.env`. It reads `.git/HEAD` and resolves the branch through `.git/refs/...` or `.git/packed-refs` (detached HEADs and `.git` files pointing to another directory work too); it never runs `git`. With no readable `.git` directory, `service.version` is not sent.
+
+With `config:cache` the version is read once, when the cache is built, so build the cache inside each release after the code is checked out. Without it, each request reads one or two small files.
+
+An explicit `OWL_VERSION` always wins. If you published `config/owl.php` before 1.2, copy the new `version` line from the package's config to get the fallback.
 
 `config/owl.php` also has `ignore_commands` (extra Artisan commands to skip, wildcards allowed), `redact_headers` (request headers whose values are never sent), `max_events` and the HTTP timeouts.
 
@@ -148,7 +156,7 @@ Each execution keeps at most `max_spans` child spans (500), `max_events` excepti
 
 ### Resource attributes
 
-`service.name`, `service.version` (when set), `deployment.environment.name` (`APP_ENV`), `host.name`, `telemetry.sdk.name=owl-laravel`, `telemetry.sdk.language=php` and `telemetry.sdk.version`.
+`service.name`, `service.version` (when known), `deployment.environment.name` (`APP_ENV`), `host.name`, `telemetry.sdk.name=owl-laravel`, `telemetry.sdk.language=php` and `telemetry.sdk.version`.
 
 ## Privacy
 

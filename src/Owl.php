@@ -6,7 +6,7 @@ final class Owl
 {
     public const NAME = 'owl-laravel';
 
-    public const VERSION = '1.0.0';
+    public const VERSION = '1.2.0';
 
     /**
      * Commands that never start a trace: long-running processes and REPLs.

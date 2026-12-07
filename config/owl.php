@@ -1,5 +1,7 @@
 <?php
 
+use Pepeloper\Owl\GitVersion;
+
 return [
 
     /*
@@ -36,13 +38,18 @@ return [
     |--------------------------------------------------------------------------
     |
     | Reported as the "service.name" resource attribute. Defaults to the slug
-    | of the application name. "service.version" is only sent when set.
+    | of the application name.
+    |
+    | "service.version" is OWL_VERSION when set. Otherwise it is the short SHA
+    | (7 characters) of the app's git checkout, read from the ".git" files
+    | without running git. It is only sent when one of them is available.
+    | With "config:cache" it is read once, when the cache is built.
     |
     */
 
     'service' => env('OWL_SERVICE'),
 
-    'version' => env('OWL_VERSION'),
+    'version' => env('OWL_VERSION') ?: GitVersion::detect(base_path()),
 
     /*
     |--------------------------------------------------------------------------
