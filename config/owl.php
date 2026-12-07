@@ -61,9 +61,9 @@ return [
     | Limits
     |--------------------------------------------------------------------------
     |
-    | Maximum number of child spans (queries, outgoing HTTP calls) and
-    | exception events recorded per execution. Extra ones are counted in the
-    | root span's "owl.spans.dropped" attribute.
+    | Maximum number of child spans (queries, outgoing HTTP calls, cache,
+    | mail, notifications...) and exception events recorded per execution.
+    | Extra ones are counted in the root span's "owl.spans.dropped" attribute.
     |
     */
 
@@ -83,6 +83,25 @@ return [
     */
 
     'ignore_commands' => [],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Redacted headers
+    |--------------------------------------------------------------------------
+    |
+    | Request headers whose values are never sent. Owl keeps the header name
+    | and replaces the value with "[N bytes redacted]".
+    |
+    */
+
+    'redact_headers' => [
+        'cookie',
+        'authorization',
+        'proxy-authorization',
+        'x-csrf-token',
+        'x-xsrf-token',
+        'php-auth-pw',
+    ],
 
     /*
     |--------------------------------------------------------------------------

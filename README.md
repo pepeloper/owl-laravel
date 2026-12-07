@@ -1,6 +1,6 @@
 # Owl for Laravel
 
-Sends traces from a Laravel app to Owl, a self-hosted observability panel. Requests, queued jobs, Artisan commands, database queries, outgoing HTTP calls and exceptions are captured and shipped as OTLP/HTTP JSON to an OpenTelemetry Collector, which writes them to ClickHouse.
+Sends traces from a Laravel app to Owl, a self-hosted observability panel. Requests, queued jobs, Artisan commands, database queries, outgoing HTTP calls, cache operations, mail, notifications and exceptions are captured and shipped as OTLP/HTTP JSON to an OpenTelemetry Collector, which writes them to ClickHouse.
 
 ```
 Laravel app → owl-laravel → OTLP/HTTP JSON → OpenTelemetry Collector → ClickHouse → Owl
@@ -62,7 +62,7 @@ OWL_TOKEN=your-collector-token
 
 Owl is enabled when both `OWL_ENDPOINT` and `OWL_TOKEN` are set and the app is not running in the `testing` environment. Set `OWL_ENABLED=true` to send traces from tests, or `OWL_ENABLED=false` to turn it off. When it is disabled the package registers no listeners or middleware, so it is safe to install in every app.
 
-`config/owl.php` also has `ignore_commands` (extra Artisan commands to skip, wildcards allowed), `max_events` and the HTTP timeouts.
+`config/owl.php` also has `ignore_commands` (extra Artisan commands to skip, wildcards allowed), `redact_headers` (request headers whose values are never sent), `max_events` and the HTTP timeouts.
 
 ### Sampling
 
@@ -70,13 +70,13 @@ The sampling decision is made when an execution starts. Executions that report a
 
 ## What is captured
 
-Each request, job or command is one trace, with a root span and child spans.
+Each request, job or command is one trace, with a root span and child spans. Every root span carries `owl.memory.peak`, the peak memory in bytes during that execution (reset when each execution starts, so it is per job in long-lived workers).
 
 ### Requests
 
 Root span of kind `SERVER`, named `{METHOD} {route uri}` (for example `GET /users/{user}`), or `{METHOD} {path}` when no route matched.
 
-Attributes: `owl.execution.type=request`, `http.request.method`, `http.route`, `url.path`, `http.response.status_code`, and `user.id` / `user.name` when a user was already resolved. The status is `ERROR` for 5xx responses or when an exception was reported.
+Attributes: `owl.execution.type=request`, `http.request.method`, `http.route`, `url.path`, `http.response.status_code`, `http.request.body.size` and `http.response.body.size` (bytes, when known), `client.address`, `user_agent.original`, `owl.request.headers` (a JSON object of request headers, see [Privacy](#privacy)), and `user.id` / `user.name` when a user was already resolved. The status is `ERROR` for 5xx responses or when an exception was reported.
 
 The trace is shipped after the response has been sent, from the app's `terminating` callback.
 
@@ -108,6 +108,18 @@ Child spans of kind `CLIENT`, named after the operation and main table (`SELECT 
 
 Child spans of kind `CLIENT` from the Laravel HTTP client, named `{METHOD} {host}`. Attributes: `http.request.method`, `url.full` (without query string, fragment or credentials), `server.address`, `http.response.status_code`, and `error.type` on connection failures. 4xx and 5xx responses set the span status to `ERROR` without failing the execution.
 
+### Cache
+
+Child spans of kind `CLIENT` for cache reads, writes and deletes, named `cache {event}`. Attributes: `owl.span.type=cache`, `owl.cache.event` (`hit`, `miss`, `write`, `delete`, `write_failed` or `delete_failed`), `owl.cache.key` and `owl.cache.store`. Failed writes and deletes set the span status to `ERROR`. The framework's own `illuminate:*` keys are skipped.
+
+### Mail
+
+Child spans of kind `CLIENT` for every sent message, named `mail {class}`. Attributes: `owl.span.type=mail`, `owl.mail.class` (the mailable, the notification for mail notifications, or `unknown`) and `owl.mail.mailer`.
+
+### Notifications
+
+Child spans of kind `INTERNAL` for every notification and channel, named `notification {class}`. Attributes: `owl.span.type=notification`, `owl.notification.class` and `owl.notification.channel`. Failed notifications set the span status to `ERROR` and `error.type`.
+
 ### Exceptions
 
 Every exception that goes through Laravel's exception handler (so `dontReport` is respected) becomes an `exception` span event on the current root span, and sets the root status to `ERROR`. Exceptions reported outside any execution are shipped as a standalone trace with `owl.execution.type=exception`.
@@ -125,7 +137,9 @@ Each execution keeps at most `max_spans` child spans (500) and `max_events` exce
 ## Privacy
 
 - Query bindings are never sent: `db.query.text` keeps the `?` placeholders. `QueryException` messages are rebuilt without the bindings.
-- Request and response bodies, headers, cookies and query strings are never sent.
+- Request and response bodies and query strings are never sent.
+- Request headers are sent, but the values of `cookie`, `authorization`, `proxy-authorization`, `x-csrf-token`, `x-xsrf-token` and `php-auth-pw` (or whatever `redact_headers` lists) are replaced with `[N bytes redacted]`. Values are cut at 2 KB and the whole object at 8 KB.
+- Cache values and mail contents are never sent, only cache keys and class names.
 - Outgoing HTTP URLs are sent without their query string, fragment or credentials.
 - The authenticated user's ID is sent, but only when the app already loaded the user (Owl never triggers an auth query).
 - Exception messages are sent as they are, so avoid putting secrets in them. Stack traces include file, line, class and function names, never argument values.

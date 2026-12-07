@@ -38,6 +38,9 @@ final class Execution
     /** @var array<int, array{key: string, span: Span}> In-flight outgoing HTTP requests. */
     public array $pendingRequests = [];
 
+    /** @var array<string, list<Span|null>> In-flight cache, mail and notification spans by key (null when the span cap dropped them). */
+    public array $pendingSpans = [];
+
     public function __construct(
         public readonly string $type,
         public readonly Span $root,
@@ -61,6 +64,38 @@ final class Execution
             $kind,
             $start,
         );
+    }
+
+    /**
+     * Keep a span open until its end event arrives.
+     */
+    public function hold(string $key, ?Span $span): void
+    {
+        $this->pendingSpans[$key][] = $span;
+    }
+
+    public function holding(string $key): bool
+    {
+        return ($this->pendingSpans[$key] ?? []) !== [];
+    }
+
+    /**
+     * The most recent open span for the key (null when there is none or the
+     * span cap dropped it).
+     */
+    public function release(string $key): ?Span
+    {
+        if (! $this->holding($key)) {
+            return null;
+        }
+
+        $span = array_pop($this->pendingSpans[$key]);
+
+        if ($this->pendingSpans[$key] === []) {
+            unset($this->pendingSpans[$key]);
+        }
+
+        return $span;
     }
 
     public function fail(?string $message = null): void

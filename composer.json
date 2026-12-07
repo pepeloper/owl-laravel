@@ -1,6 +1,6 @@
 {
     "name": "pepeloper/owl-laravel",
-    "description": "Ships Laravel requests, jobs, commands, queries, outgoing HTTP calls and exceptions to Owl as OTLP/HTTP JSON traces.",
+    "description": "Ships Laravel requests, jobs, commands, queries, outgoing HTTP calls, cache, mail, notifications and exceptions to Owl as OTLP/HTTP JSON traces.",
     "type": "library",
     "license": "MIT",
     "keywords": ["laravel", "observability", "opentelemetry", "otlp", "tracing"],

@@ -2,6 +2,15 @@
 
 namespace Pepeloper\Owl;
 
+use Illuminate\Cache\Events\CacheHit;
+use Illuminate\Cache\Events\CacheMissed;
+use Illuminate\Cache\Events\ForgettingKey;
+use Illuminate\Cache\Events\KeyForgetFailed;
+use Illuminate\Cache\Events\KeyForgotten;
+use Illuminate\Cache\Events\KeyWriteFailed;
+use Illuminate\Cache\Events\KeyWritten;
+use Illuminate\Cache\Events\RetrievingKey;
+use Illuminate\Cache\Events\WritingKey;
 use Illuminate\Console\Events\CommandFinished;
 use Illuminate\Console\Events\CommandStarting;
 use Illuminate\Console\Events\ScheduledBackgroundTaskFinished;
@@ -17,6 +26,11 @@ use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Client\Events\ConnectionFailed;
 use Illuminate\Http\Client\Events\RequestSending;
 use Illuminate\Http\Client\Events\ResponseReceived;
+use Illuminate\Mail\Events\MessageSending;
+use Illuminate\Mail\Events\MessageSent;
+use Illuminate\Notifications\Events\NotificationFailed;
+use Illuminate\Notifications\Events\NotificationSending;
+use Illuminate\Notifications\Events\NotificationSent;
 use Illuminate\Queue\Events\JobExceptionOccurred;
 use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Queue\Events\JobProcessed;
@@ -27,8 +41,11 @@ use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
 use Pepeloper\Owl\Http\Middleware\TraceRequest;
 use Pepeloper\Owl\Otlp\Encoder;
+use Pepeloper\Owl\Recorders\CacheRecorder;
 use Pepeloper\Owl\Recorders\CommandRecorder;
 use Pepeloper\Owl\Recorders\JobRecorder;
+use Pepeloper\Owl\Recorders\MailRecorder;
+use Pepeloper\Owl\Recorders\NotificationRecorder;
 use Pepeloper\Owl\Recorders\OutgoingRequestRecorder;
 use Pepeloper\Owl\Recorders\QueryRecorder;
 use Pepeloper\Owl\Recorders\ScheduledTaskRecorder;
@@ -101,6 +118,12 @@ class OwlServiceProvider extends ServiceProvider
             max(0, (int) ($config['max_spans'] ?? 500)),
             max(0, (int) ($config['max_events'] ?? 100)),
         ));
+
+        $this->app->bind(TraceRequest::class, fn ($app) => new TraceRequest(
+            $app->make(Tracer::class),
+            $app,
+            array_map(fn ($header) => strtolower((string) $header), (array) ($config['redact_headers'] ?? [])),
+        ));
     }
 
     /**
@@ -117,6 +140,26 @@ class OwlServiceProvider extends ServiceProvider
         $events->listen(RequestSending::class, $http->sending(...));
         $events->listen(ResponseReceived::class, $http->received(...));
         $events->listen(ConnectionFailed::class, $http->failed(...));
+
+        $cache = new CacheRecorder($tracer);
+        $events->listen(RetrievingKey::class, $cache->retrieving(...));
+        $events->listen(CacheHit::class, $cache->hit(...));
+        $events->listen(CacheMissed::class, $cache->missed(...));
+        $events->listen(WritingKey::class, $cache->writing(...));
+        $events->listen(KeyWritten::class, $cache->written(...));
+        $events->listen(KeyWriteFailed::class, $cache->writeFailed(...));
+        $events->listen(ForgettingKey::class, $cache->forgetting(...));
+        $events->listen(KeyForgotten::class, $cache->forgotten(...));
+        $events->listen(KeyForgetFailed::class, $cache->forgetFailed(...));
+
+        $mail = new MailRecorder($tracer);
+        $events->listen(MessageSending::class, $mail->sending(...));
+        $events->listen(MessageSent::class, $mail->sent(...));
+
+        $notifications = new NotificationRecorder($tracer);
+        $events->listen(NotificationSending::class, $notifications->sending(...));
+        $events->listen(NotificationSent::class, $notifications->sent(...));
+        $events->listen(NotificationFailed::class, $notifications->failed(...));
 
         $jobs = new JobRecorder($tracer, $this->app);
         $this->app->instance(JobRecorder::class, $jobs);

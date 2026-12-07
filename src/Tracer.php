@@ -72,6 +72,9 @@ final class Tracer
         $this->flushLingering();
         $this->clock->resync();
 
+        // Peak memory is reported per execution, also in long-lived workers.
+        memory_reset_peak_usage();
+
         $root = new Span(Span::newTraceId(), Span::newSpanId(), null, $name, $kind, $startTime ?? $this->clock->now());
         $root->setAttributes(['owl.execution.type' => $type] + $attributes);
 
@@ -221,11 +224,13 @@ final class Tracer
         // Outgoing requests that never got a response or failure event.
         $execution->children = array_values(array_filter($execution->children, fn (Span $span) => $span->end !== null));
         $execution->pendingRequests = [];
+        $execution->pendingSpans = [];
         $execution->job = null;
         $execution->task = null;
 
         $root->setAttributes([
             'owl.sample_rate' => $execution->sampleRate,
+            'owl.memory.peak' => memory_get_peak_usage(true),
             'owl.spans.dropped' => $execution->droppedSpans > 0 ? $execution->droppedSpans : null,
             'owl.events.dropped' => $execution->droppedEvents > 0 ? $execution->droppedEvents : null,
         ]);

@@ -15,11 +15,19 @@ use Throwable;
 
 final class TraceRequest
 {
+    private const MAX_HEADERS_LENGTH = 8_192;
+
+    private const MAX_HEADER_VALUE_LENGTH = 2_048;
+
     private static bool $firstRequest = true;
 
+    /**
+     * @param  list<string>  $redactHeaders  Lowercase header names whose values are never sent.
+     */
     public function __construct(
         private readonly Tracer $tracer,
         private readonly Application $app,
+        private readonly array $redactHeaders = [],
     ) {}
 
     public function handle(Request $request, Closure $next): mixed
@@ -86,9 +94,81 @@ final class TraceRequest
             'user.name' => $user['name'],
         ]);
 
+        $this->tracer->guard(fn () => $execution->root->setAttributes([
+            'http.request.body.size' => self::requestBodySize($request),
+            'http.response.body.size' => self::responseBodySize($response),
+            'client.address' => $request->ip(),
+            'user_agent.original' => $request->userAgent(),
+            'owl.request.headers' => $this->headers($request),
+        ]));
+
         if ($status >= 500) {
             $execution->fail("HTTP {$status}");
         }
+    }
+
+    /**
+     * The Content-Length header, or the size of a body the app already read
+     * (never reads the input stream itself).
+     */
+    private static function requestBodySize(Request $request): ?int
+    {
+        $length = $request->headers->get('Content-Length');
+
+        if (is_numeric($length)) {
+            return (int) $length;
+        }
+
+        $content = (fn () => $this->content)->call($request);
+
+        return is_string($content) ? strlen($content) : null;
+    }
+
+    private static function responseBodySize(Response $response): ?int
+    {
+        $content = $response->getContent();
+
+        if (is_string($content)) {
+            return strlen($content);
+        }
+
+        // Streamed and binary file responses.
+        $length = $response->headers->get('Content-Length');
+
+        return is_numeric($length) ? (int) $length : null;
+    }
+
+    /**
+     * Request headers as a JSON object, with sensitive values redacted.
+     */
+    private function headers(Request $request): ?string
+    {
+        $headers = [];
+        $length = 2;
+
+        foreach ($request->headers->all() as $name => $values) {
+            $name = strtolower((string) $name);
+            $value = implode(', ', array_map(fn ($value) => (string) $value, (array) $values));
+
+            $value = in_array($name, $this->redactHeaders, true)
+                ? '['.strlen($value).' bytes redacted]'
+                : mb_strcut($value, 0, self::MAX_HEADER_VALUE_LENGTH, 'UTF-8');
+
+            $entry = strlen(json_encode([$name => $value], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)) - 1;
+
+            if ($length + $entry > self::MAX_HEADERS_LENGTH) {
+                continue;
+            }
+
+            $headers[$name] = $value;
+            $length += $entry;
+        }
+
+        if ($headers === []) {
+            return null;
+        }
+
+        return json_encode($headers, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
     }
 
     /**
