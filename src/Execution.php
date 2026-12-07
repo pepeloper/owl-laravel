@@ -24,6 +24,11 @@ final class Execution
 
     public int $droppedEvents = 0;
 
+    /** Log records recorded for this execution. */
+    public int $logs = 0;
+
+    public int $droppedLogs = 0;
+
     public bool $failed = false;
 
     /** Nested executions (Artisan::call, sync jobs...) that belong to this one. */

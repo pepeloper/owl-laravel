@@ -14,6 +14,9 @@ use WeakMap;
  */
 final class Tracer
 {
+    /** Buffered log records are shipped once this many are waiting. */
+    private const LOG_BATCH_SIZE = 1000;
+
     private ?Execution $current = null;
 
     /**
@@ -28,6 +31,15 @@ final class Tracer
     /** @var WeakMap<Throwable, true> */
     private WeakMap $unhandled;
 
+    /** @var WeakMap<Throwable, Execution> The execution each recorded exception was attached to. */
+    private WeakMap $owners;
+
+    /** @var list<array<string, mixed>> OTLP log records waiting to be shipped. */
+    private array $logs = [];
+
+    /** True while Owl itself is shipping data (so its own logs are not recorded). */
+    private bool $sending = false;
+
     /**
      * @param  Closure(): Transport  $transport
      */
@@ -39,9 +51,11 @@ final class Tracer
         private readonly float $sampleRate = 1.0,
         private readonly int $maxSpans = 500,
         private readonly int $maxEvents = 100,
+        private readonly int $maxLogs = 1000,
     ) {
         $this->recorded = new WeakMap;
         $this->unhandled = new WeakMap;
+        $this->owners = new WeakMap;
     }
 
     public function current(): ?Execution
@@ -62,6 +76,60 @@ final class Tracer
     public function maxSpans(): int
     {
         return $this->maxSpans;
+    }
+
+    public function sending(): bool
+    {
+        return $this->sending;
+    }
+
+    /**
+     * The execution a log record belongs to: the one its exception was
+     * attached to, the one in flight, or one waiting for a late exception.
+     */
+    public function logExecution(?Throwable $e = null): ?Execution
+    {
+        if ($e !== null && isset($this->owners[$e])) {
+            return $this->owners[$e];
+        }
+
+        return $this->current ?? $this->lingering;
+    }
+
+    /**
+     * Buffer an OTLP log record until the next flush point.
+     *
+     * @param  array<string, mixed>  $record
+     */
+    public function recordLog(array $record, ?Execution $execution = null): void
+    {
+        if ($execution !== null) {
+            if ($execution->logs >= $this->maxLogs) {
+                $execution->droppedLogs++;
+
+                return;
+            }
+
+            $execution->logs++;
+        }
+
+        $this->logs[] = $record;
+
+        if (count($this->logs) >= self::LOG_BATCH_SIZE) {
+            $this->flushLogs();
+        }
+    }
+
+    public function flushLogs(): void
+    {
+        if ($this->logs === []) {
+            return;
+        }
+
+        $records = $this->logs;
+        $this->logs = [];
+
+        $this->send(fn () => $this->encoder->logsJson($records), Transport::LOGS);
     }
 
     /**
@@ -202,6 +270,7 @@ final class Tracer
 
     private function addException(Execution $execution, Throwable $e, bool $handled): void
     {
+        $this->owners[$e] = $execution;
         $execution->fail($e::class);
 
         if (count($execution->root->events) >= $this->maxEvents) {
@@ -233,18 +302,36 @@ final class Tracer
             'owl.memory.peak' => memory_get_peak_usage(true),
             'owl.spans.dropped' => $execution->droppedSpans > 0 ? $execution->droppedSpans : null,
             'owl.events.dropped' => $execution->droppedEvents > 0 ? $execution->droppedEvents : null,
+            'owl.logs.dropped' => $execution->droppedLogs > 0 ? $execution->droppedLogs : null,
         ]);
 
         return $execution;
     }
 
+    /**
+     * Ship the execution (unless it was sampled out) and the buffered logs.
+     */
     private function ship(Execution $execution): void
     {
-        if (! $execution->shouldShip()) {
-            return;
+        if ($execution->shouldShip()) {
+            $this->send(fn () => $this->encoder->json($execution), Transport::TRACES);
         }
 
-        $this->guard(fn () => ($this->transport)()->send($this->encoder->json($execution)));
+        $this->flushLogs();
+    }
+
+    /**
+     * @param  Closure(): string  $json
+     */
+    private function send(Closure $json, string $signal): void
+    {
+        $this->sending = true;
+
+        try {
+            $this->guard(fn () => ($this->transport)()->send($json(), $signal));
+        } finally {
+            $this->sending = false;
+        }
     }
 
     private function sample(): bool
@@ -259,5 +346,6 @@ final class Tracer
     public function __destruct()
     {
         $this->flushLingering();
+        $this->flushLogs();
     }
 }

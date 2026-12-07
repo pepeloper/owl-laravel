@@ -7,7 +7,8 @@ use Pepeloper\Owl\Owl;
 use Pepeloper\Owl\Span;
 
 /**
- * Builds an OTLP/HTTP JSON ExportTraceServiceRequest by hand.
+ * Builds OTLP/HTTP JSON ExportTraceServiceRequest and ExportLogsServiceRequest
+ * payloads by hand.
  */
 final class Encoder
 {
@@ -29,9 +30,9 @@ final class Encoder
 
         return [
             'resourceSpans' => [[
-                'resource' => ['attributes' => self::attributes($this->resource)],
+                'resource' => $this->resource(),
                 'scopeSpans' => [[
-                    'scope' => ['name' => Owl::NAME, 'version' => Owl::VERSION],
+                    'scope' => self::scope(),
                     'spans' => $spans,
                 ]],
             ]],
@@ -40,8 +41,57 @@ final class Encoder
 
     public function json(Execution $execution): string
     {
+        return self::encode($this->payload($execution));
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $records  OTLP log records.
+     * @return array<string, mixed>
+     */
+    public function logsPayload(array $records): array
+    {
+        return [
+            'resourceLogs' => [[
+                'resource' => $this->resource(),
+                'scopeLogs' => [[
+                    'scope' => self::scope(),
+                    'logRecords' => $records,
+                ]],
+            ]],
+        ];
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $records  OTLP log records.
+     */
+    public function logsJson(array $records): string
+    {
+        return self::encode($this->logsPayload($records));
+    }
+
+    /**
+     * @return array{attributes: list<array{key: string, value: array<string, string|float|bool>}>}
+     */
+    private function resource(): array
+    {
+        return ['attributes' => self::attributes($this->resource)];
+    }
+
+    /**
+     * @return array{name: string, version: string}
+     */
+    private static function scope(): array
+    {
+        return ['name' => Owl::NAME, 'version' => Owl::VERSION];
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    private static function encode(array $payload): string
+    {
         return json_encode(
-            $this->payload($execution),
+            $payload,
             JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR,
         );
     }

@@ -21,7 +21,8 @@ return [
     |--------------------------------------------------------------------------
     |
     | Base URL of the OpenTelemetry Collector's OTLP/HTTP receiver. Traces are
-    | posted to "{endpoint}/v1/traces" with "Authorization: Bearer {token}".
+    | posted to "{endpoint}/v1/traces" and logs to "{endpoint}/v1/logs", with
+    | "Authorization: Bearer {token}".
     |
     */
 
@@ -70,6 +71,24 @@ return [
     'max_spans' => (int) env('OWL_MAX_SPANS', 500),
 
     'max_events' => 100,
+
+    /*
+    |--------------------------------------------------------------------------
+    | Logs
+    |--------------------------------------------------------------------------
+    |
+    | Log messages are shipped as OTLP log records, linked to the execution
+    | they happened in. Records below "level" are skipped. Each execution
+    | keeps at most "max_records"; extra ones are counted in the root span's
+    | "owl.logs.dropped" attribute.
+    |
+    */
+
+    'logs' => [
+        'enabled' => (bool) env('OWL_LOGS', true),
+        'level' => env('OWL_LOG_LEVEL', 'debug'),
+        'max_records' => (int) env('OWL_MAX_LOGS', 1000),
+    ],
 
     /*
     |--------------------------------------------------------------------------

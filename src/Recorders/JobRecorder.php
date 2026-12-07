@@ -126,13 +126,17 @@ final class JobRecorder
     }
 
     /**
-     * Between jobs, nothing should be traced: clear anything left over.
+     * Between jobs, nothing should be traced: clear anything left over and
+     * ship the logs written since the last job.
      */
     public function looping(Looping $event): void
     {
         if ($this->tracer->current()?->type === Execution::JOB) {
             $this->tracer->discard();
         }
+
+        // Logs written between jobs (a failed job's report, the worker itself).
+        $this->tracer->flushLogs();
     }
 
     /**

@@ -9,12 +9,46 @@ use Pepeloper\Owl\Transport\Transport;
  */
 final class FakeTransport implements Transport
 {
-    /** @var list<array<string, mixed>> */
+    /** @var list<array<string, mixed>> Trace payloads. */
     public array $payloads = [];
 
-    public function send(string $json): void
+    /** @var list<array<string, mixed>> Log payloads. */
+    public array $logPayloads = [];
+
+    public function send(string $json, string $signal = self::TRACES): void
     {
-        $this->payloads[] = json_decode($json, true, flags: JSON_THROW_ON_ERROR);
+        $payload = json_decode($json, true, flags: JSON_THROW_ON_ERROR);
+
+        if ($signal === self::LOGS) {
+            $this->logPayloads[] = $payload;
+        } else {
+            $this->payloads[] = $payload;
+        }
+    }
+
+    /**
+     * Every log record shipped so far, flattened, with attributes decoded to
+     * a key => value map for easy assertions.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function logs(): array
+    {
+        $records = [];
+
+        foreach ($this->logPayloads as $payload) {
+            foreach ($payload['resourceLogs'] as $resourceLogs) {
+                foreach ($resourceLogs['scopeLogs'] as $scopeLogs) {
+                    foreach ($scopeLogs['logRecords'] as $record) {
+                        $record['attrs'] = self::decode($record['attributes'] ?? []);
+
+                        $records[] = $record;
+                    }
+                }
+            }
+        }
+
+        return $records;
     }
 
     /**

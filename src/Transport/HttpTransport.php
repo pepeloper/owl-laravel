@@ -7,9 +7,9 @@ use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
- * Posts payloads to the collector with a private HTTP client factory: it has
- * no event dispatcher (so Owl never traces its own calls) and is never
- * affected by Http::fake() or preventStrayRequests() in the host app.
+ * Posts payloads to "{endpoint}/v1/{signal}" with a private HTTP client
+ * factory: it has no event dispatcher (so Owl never traces its own calls) and
+ * is never affected by Http::fake() or preventStrayRequests() in the host app.
  */
 final class HttpTransport implements Transport
 {
@@ -21,15 +21,17 @@ final class HttpTransport implements Transport
     private bool $warned = false;
 
     public function __construct(
-        private readonly string $url,
+        private readonly string $endpoint,
         private readonly string $token,
         private readonly float $timeout = 2,
         private readonly float $connectTimeout = 1,
         private readonly Factory $http = new Factory,
     ) {}
 
-    public function send(string $json): void
+    public function send(string $json, string $signal = self::TRACES): void
     {
+        $url = $this->url($signal);
+
         if (microtime(true) < $this->pausedUntil) {
             return;
         }
@@ -40,19 +42,24 @@ final class HttpTransport implements Transport
                 ->connectTimeout($this->connectTimeout)
                 ->timeout($this->timeout)
                 ->withBody($json, 'application/json')
-                ->post($this->url);
+                ->post($url);
 
             if ($response->successful()) {
                 return;
             }
 
-            $this->failed("HTTP {$response->status()}");
+            $this->failed($url, "HTTP {$response->status()}");
         } catch (Throwable $e) {
-            $this->failed($e->getMessage());
+            $this->failed($url, $e->getMessage());
         }
     }
 
-    private function failed(string $reason): void
+    public function url(string $signal = self::TRACES): string
+    {
+        return rtrim($this->endpoint, '/')."/v1/{$signal}";
+    }
+
+    private function failed(string $url, string $reason): void
     {
         $this->pausedUntil = microtime(true) + self::BACKOFF_SECONDS;
 
@@ -63,7 +70,7 @@ final class HttpTransport implements Transport
         $this->warned = true;
 
         try {
-            Log::debug("[owl] Could not ship trace to {$this->url}: {$reason}");
+            Log::debug("[owl] Could not ship telemetry to {$url}: {$reason}");
         } catch (Throwable) {
             //
         }

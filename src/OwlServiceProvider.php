@@ -26,6 +26,7 @@ use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Client\Events\ConnectionFailed;
 use Illuminate\Http\Client\Events\RequestSending;
 use Illuminate\Http\Client\Events\ResponseReceived;
+use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Mail\Events\MessageSending;
 use Illuminate\Mail\Events\MessageSent;
 use Illuminate\Notifications\Events\NotificationFailed;
@@ -44,6 +45,7 @@ use Pepeloper\Owl\Otlp\Encoder;
 use Pepeloper\Owl\Recorders\CacheRecorder;
 use Pepeloper\Owl\Recorders\CommandRecorder;
 use Pepeloper\Owl\Recorders\JobRecorder;
+use Pepeloper\Owl\Recorders\LogRecorder;
 use Pepeloper\Owl\Recorders\MailRecorder;
 use Pepeloper\Owl\Recorders\NotificationRecorder;
 use Pepeloper\Owl\Recorders\OutgoingRequestRecorder;
@@ -103,7 +105,7 @@ class OwlServiceProvider extends ServiceProvider
     private function registerTracer(array $config): void
     {
         $this->app->singletonIf(Transport::class, fn () => new HttpTransport(
-            self::tracesUrl($config['endpoint']),
+            (string) $config['endpoint'],
             (string) $config['token'],
             (float) ($config['timeout'] ?? 2),
             (float) ($config['connect_timeout'] ?? 1),
@@ -117,6 +119,7 @@ class OwlServiceProvider extends ServiceProvider
             max(0.0, min(1.0, (float) ($config['sample_rate'] ?? 1.0))),
             max(0, (int) ($config['max_spans'] ?? 500)),
             max(0, (int) ($config['max_events'] ?? 100)),
+            max(0, (int) ($config['logs']['max_records'] ?? 1000)),
         ));
 
         $this->app->bind(TraceRequest::class, fn ($app) => new TraceRequest(
@@ -136,7 +139,8 @@ class OwlServiceProvider extends ServiceProvider
 
         $events->listen(QueryExecuted::class, new QueryRecorder($tracer));
 
-        $http = new OutgoingRequestRecorder($tracer, self::tracesUrl($config['endpoint']));
+        // The app's own calls to the collector are not traced.
+        $http = new OutgoingRequestRecorder($tracer, rtrim((string) $config['endpoint'], '/').'/v1/');
         $events->listen(RequestSending::class, $http->sending(...));
         $events->listen(ResponseReceived::class, $http->received(...));
         $events->listen(ConnectionFailed::class, $http->failed(...));
@@ -160,6 +164,14 @@ class OwlServiceProvider extends ServiceProvider
         $events->listen(NotificationSending::class, $notifications->sending(...));
         $events->listen(NotificationSent::class, $notifications->sent(...));
         $events->listen(NotificationFailed::class, $notifications->failed(...));
+
+        if (filter_var($config['logs']['enabled'] ?? true, FILTER_VALIDATE_BOOL)) {
+            $events->listen(MessageLogged::class, new LogRecorder(
+                $tracer,
+                new ExceptionFormatter($this->app->basePath()),
+                (string) ($config['logs']['level'] ?? 'debug'),
+            ));
+        }
 
         $jobs = new JobRecorder($tracer, $this->app);
         $this->app->instance(JobRecorder::class, $jobs);
@@ -210,6 +222,7 @@ class OwlServiceProvider extends ServiceProvider
             }
 
             $tracer->flushLingering();
+            $tracer->flushLogs();
         });
     }
 
@@ -244,10 +257,5 @@ class OwlServiceProvider extends ServiceProvider
             'telemetry.sdk.language' => 'php',
             'telemetry.sdk.version' => Owl::VERSION,
         ];
-    }
-
-    private static function tracesUrl(string $endpoint): string
-    {
-        return rtrim($endpoint, '/').'/v1/traces';
     }
 }

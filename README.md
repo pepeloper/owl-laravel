@@ -1,6 +1,6 @@
 # Owl for Laravel
 
-Sends traces from a Laravel app to Owl, a self-hosted observability panel. Requests, queued jobs, Artisan commands, database queries, outgoing HTTP calls, cache operations, mail, notifications and exceptions are captured and shipped as OTLP/HTTP JSON to an OpenTelemetry Collector, which writes them to ClickHouse.
+Sends traces and logs from a Laravel app to Owl, a self-hosted observability panel. Requests, queued jobs, Artisan commands, database queries, outgoing HTTP calls, cache operations, mail, notifications, exceptions and log messages are captured and shipped as OTLP/HTTP JSON to an OpenTelemetry Collector, which writes them to ClickHouse.
 
 ```
 Laravel app → owl-laravel → OTLP/HTTP JSON → OpenTelemetry Collector → ClickHouse → Owl
@@ -52,13 +52,16 @@ OWL_TOKEN=your-collector-token
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `OWL_ENDPOINT` | | Collector OTLP/HTTP base URL. Traces are posted to `{endpoint}/v1/traces`. |
+| `OWL_ENDPOINT` | | Collector OTLP/HTTP base URL. Traces are posted to `{endpoint}/v1/traces` and logs to `{endpoint}/v1/logs`. |
 | `OWL_TOKEN` | | Sent as `Authorization: Bearer <token>`. |
 | `OWL_ENABLED` | see below | Force Owl on or off. |
 | `OWL_SERVICE` | slug of `APP_NAME` | `service.name` resource attribute. |
 | `OWL_VERSION` | | `service.version` resource attribute (omitted when empty). |
 | `OWL_SAMPLE_RATE` | `1.0` | Fraction (0–1) of executions shipped. |
 | `OWL_MAX_SPANS` | `500` | Maximum child spans per execution. |
+| `OWL_LOGS` | `true` | Ship log messages as OTLP logs. |
+| `OWL_LOG_LEVEL` | `debug` | Minimum level shipped (`debug`, `info`, `notice`, `warning`, `error`, `critical`, `alert`, `emergency`). |
+| `OWL_MAX_LOGS` | `1000` | Maximum log records per execution. |
 
 Owl is enabled when both `OWL_ENDPOINT` and `OWL_TOKEN` are set and the app is not running in the `testing` environment. Set `OWL_ENABLED=true` to send traces from tests, or `OWL_ENABLED=false` to turn it off. When it is disabled the package registers no listeners or middleware, so it is safe to install in every app.
 
@@ -126,9 +129,22 @@ Every exception that goes through Laravel's exception handler (so `dontReport` i
 
 Event attributes: `exception.type`, `exception.message`, `exception.stacktrace`, `code.file.path`, `code.line.number`, `owl.exception.handled` (`true` for manually reported exceptions, `false` for uncaught failures), and `owl.exception.frames`, a JSON array (max 50) of `{file, line, class, function, in_app, snippet?}` frames from the throw site outwards. Source snippets (up to 9 lines of context) are included for the first 10 in-app frames. Paths are relative to `base_path()`, and `in_app` is false for files under `vendor/`. Owl fingerprints issues from the exception type and the first in-app frame.
 
+### Logs
+
+Every message written through Laravel's logger (`Log::info()`, `logger()`, exception reports...) at or above `OWL_LOG_LEVEL` becomes an OTLP log record:
+
+- `traceId` and `spanId` of the root span of the execution it was written in, so the panel can show each request's, job's or command's logs. The report of an exception that was attached to an execution is linked to that execution, even when it is logged after it ended (a failed job or command). Records outside any execution have empty ids.
+- `timeUnixNano` and `observedTimeUnixNano`.
+- `severityText` (`DEBUG`, `INFO`, `NOTICE`, `WARNING`, `ERROR`, `CRITICAL`, `ALERT`, `EMERGENCY`) and `severityNumber` (5, 9, 10, 13, 17, 18, 19, 21).
+- `body`: the message, cut to 8 KB.
+
+Attributes: `owl.log.context` (the context as a JSON object, without `exception`, at most 8 KB: keys that don't fit are dropped whole so it stays valid JSON), `exception.type` and `exception.message` when `context['exception']` is a `Throwable`, and `log.channel` when Laravel exposes it (it currently doesn't, so it is not sent).
+
+Logs are not sampled: records of sampled-out executions are shipped too. They are batched and posted to `{endpoint}/v1/logs` with the resource attributes of traces, when an execution's trace is shipped (end of a request, job, command or scheduled task), between queue jobs, when 1000 records are waiting, and when the app terminates. Messages Owl itself logs while shipping (an unreachable collector) are never recorded.
+
 ### Limits
 
-Each execution keeps at most `max_spans` child spans (500) and `max_events` exception events (100). Anything beyond is counted in the root's `owl.spans.dropped` and `owl.events.dropped` attributes.
+Each execution keeps at most `max_spans` child spans (500), `max_events` exception events (100) and `logs.max_records` log records (1000). Anything beyond is counted in the root's `owl.spans.dropped`, `owl.events.dropped` and `owl.logs.dropped` attributes.
 
 ### Resource attributes
 
@@ -142,11 +158,12 @@ Each execution keeps at most `max_spans` child spans (500) and `max_events` exce
 - Cache values and mail contents are never sent, only cache keys and class names.
 - Outgoing HTTP URLs are sent without their query string, fragment or credentials.
 - The authenticated user's ID is sent, but only when the app already loaded the user (Owl never triggers an auth query).
+- Log messages and their context are sent as they are (cut at 8 KB each), so avoid logging secrets. Set `OWL_LOGS=false` to send no logs. When an exception report logs a `QueryException`, the message is rebuilt without the bindings.
 - Exception messages are sent as they are, so avoid putting secrets in them. Stack traces include file, line, class and function names, never argument values.
 
 ## Delivery
 
-One POST per execution, with a 1 second connect timeout and a 2 second total timeout. Owl never throws into your app. If the collector is unreachable it logs a single `debug` message and stops trying for 30 seconds.
+One POST per execution to `/v1/traces`, plus one to `/v1/logs` when log records are waiting, with a 1 second connect timeout and a 2 second total timeout. Owl never throws into your app. If the collector is unreachable it logs a single `debug` message and stops trying for 30 seconds.
 
 Owl uses its own HTTP client instance, so its calls don't show up as outgoing HTTP spans and are not affected by `Http::fake()` or `Http::preventStrayRequests()` in your tests.
 
@@ -163,6 +180,7 @@ $this->app->instance(Transport::class, $transport = new FakeTransport);
 $this->get('/');
 
 expect($transport->roots()[0]['name'])->toBe('GET /');
+expect($transport->logs())->toBeEmpty();
 ```
 
 ## Development
