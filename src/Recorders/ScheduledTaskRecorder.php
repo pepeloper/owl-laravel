@@ -148,9 +148,11 @@ final class ScheduledTaskRecorder
 
             $task = $event->task;
             $now = $this->tracer->now();
+            // Laravel 12 has no skip reason on the event.
+            $raw = property_exists($event, 'reason') ? $event->reason : null;
             $reason = match (true) {
-                $event->reason instanceof BackedEnum => (string) $event->reason->value,
-                is_string($event->reason) && $event->reason !== '' => $event->reason,
+                $raw instanceof BackedEnum => (string) $raw->value,
+                is_string($raw) && $raw !== '' => $raw,
                 default => null,
             };
 

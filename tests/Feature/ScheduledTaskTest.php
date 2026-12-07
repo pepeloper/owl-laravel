@@ -88,6 +88,26 @@ it('traces skipped scheduled tasks', function () {
     $schedule = app(Schedule::class);
     $task = $schedule->command('app:cleanup')->daily();
 
+    Event::dispatch(new ScheduledTaskSkipped($task));
+
+    $roots = $this->transport->roots();
+    expect($roots)->toHaveCount(1);
+
+    $root = $roots[0];
+    expect($root['name'])->toBe('app:cleanup')
+        ->and($root['status'])->toBe(['code' => 0])
+        ->and($root['attrs'])->toMatchArray([
+            'owl.execution.type' => 'scheduled_task',
+            'owl.task.expression' => '0 0 * * *',
+            'owl.task.status' => 'skipped',
+        ])
+        ->and($root['attrs'])->not->toHaveKey('owl.task.skip_reason');
+});
+
+it('records why a scheduled task was skipped', function () {
+    $schedule = app(Schedule::class);
+    $task = $schedule->command('app:cleanup')->daily();
+
     Event::dispatch(new ScheduledTaskSkipped($task, ScheduledTaskSkipReason::ConditionNotMet));
 
     $roots = $this->transport->roots();
@@ -102,4 +122,4 @@ it('traces skipped scheduled tasks', function () {
             'owl.task.status' => 'skipped',
             'owl.task.skip_reason' => ScheduledTaskSkipReason::ConditionNotMet->value,
         ]);
-});
+})->skip(! enum_exists(ScheduledTaskSkipReason::class), 'Laravel 12 has no skip reasons');
