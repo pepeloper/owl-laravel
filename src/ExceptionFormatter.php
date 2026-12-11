@@ -87,14 +87,13 @@ final class ExceptionFormatter
     {
         $message = $e->getMessage();
 
-        // QueryException messages interpolate the bindings: rebuild it with placeholders.
-        if ($e instanceof QueryException) {
-            $message = sprintf(
-                '%s (Connection: %s, SQL: %s)',
-                $e->getPrevious()?->getMessage() ?? 'Database error',
-                $e->getConnectionName(),
-                $e->getSql(),
-            );
+        // A wrapper can repeat the interpolated query and the driver can echo rejected values.
+        for ($cause = $e; $cause !== null; $cause = $cause->getPrevious()) {
+            if ($cause instanceof QueryException) {
+                $message = sprintf('Database error (Connection: %s, SQL: %s)', $cause->getConnectionName(), $cause->getSql());
+
+                break;
+            }
         }
 
         return mb_strcut($message, 0, self::MAX_MESSAGE_LENGTH, 'UTF-8');
@@ -104,10 +103,13 @@ final class ExceptionFormatter
     {
         $lines = [];
         $depth = 0;
+        $driverCause = false;
 
         do {
             if ($depth > 0) {
-                $lines[] = sprintf('Caused by: %s: %s', $e::class, $this->message($e));
+                $lines[] = $driverCause
+                    ? sprintf('Caused by: %s', $e::class)
+                    : sprintf('Caused by: %s: %s', $e::class, $this->message($e));
             }
 
             foreach ($this->frames($e) as $index => $frame) {
@@ -117,6 +119,7 @@ final class ExceptionFormatter
                 $lines[] = "#{$index} {$location}: {$function}";
             }
 
+            $driverCause = $driverCause || $e instanceof QueryException;
             $e = $e->getPrevious();
         } while ($e !== null && ++$depth <= self::MAX_PREVIOUS);
 

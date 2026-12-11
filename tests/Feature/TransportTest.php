@@ -69,3 +69,31 @@ it('does not touch the host app Http fake or its stray request guard', function 
 
     Http::assertNothingSent();
 });
+
+it('keeps sending valid telemetry after a payload rejection', function () {
+    $factory = new Factory;
+    $factory->fake(['*' => $factory->sequence()->pushStatus(413)->pushStatus(200)->pushStatus(200)]);
+    $transport = new HttpTransport('http://collector.test', 'fake', http: $factory);
+
+    $transport->send('{}', Transport::LOGS);
+    $transport->send('{}', Transport::TRACES);
+    $transport->send('{}', Transport::LOGS);
+
+    $factory->assertSentCount(3);
+});
+
+it('backs off only the failed signal when the collector is unavailable', function () {
+    $factory = new Factory;
+    $factory->fake([
+        '*/v1/logs' => $factory->failedConnection(),
+        '*/v1/traces' => $factory->response('', 200),
+    ]);
+    $transport = new HttpTransport('http://collector.test', 'fake', http: $factory);
+
+    $transport->send('{}', Transport::LOGS);
+    $transport->send('{}', Transport::LOGS);
+    $transport->send('{}', Transport::TRACES);
+
+    $factory->assertSentCount(2);
+    $factory->assertSent(fn (Request $request) => $request->url() === 'http://collector.test/v1/traces');
+});

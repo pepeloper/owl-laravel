@@ -12,6 +12,7 @@ use Pepeloper\Owl\Recorders\LogRecorder;
 use Pepeloper\Owl\Testing\FakeTransport;
 use Pepeloper\Owl\Tests\Fixtures\FailingJob;
 use Pepeloper\Owl\Tests\Fixtures\LoggingJob;
+use Pepeloper\Owl\Tracer;
 use Pepeloper\Owl\Transport\Transport;
 
 it('ships log records as OTLP/HTTP JSON', function () {
@@ -311,4 +312,113 @@ it('does not record logs written while Owl is sending', function () {
     $this->app->terminate();
 
     expect(array_column(array_column($this->transport->logs(), 'body'), 'stringValue'))->toBe(['From the app']);
+});
+
+it('sanitizes the driver error in automatic database logs', function (bool $wrapped) {
+    $value = bin2hex(random_bytes(12));
+    $driver = new PDOException("Duplicate entry '$value'");
+    $query = new QueryException('main', 'insert into accounts values (?)', [$value], $driver);
+
+    report($wrapped ? new RuntimeException('Insert failed: '.$query->getMessage(), previous: $query) : $query);
+    $this->app->terminate();
+
+    $log = $this->transport->logs()[0];
+
+    expect($log['body']['stringValue'])->toContain('main', 'insert into accounts values (?)')
+        ->and($log['attrs']['exception.message'])->toBe($log['body']['stringValue'])
+        ->and(json_encode($log))->not->toContain($value);
+})->with([false, true]);
+
+it('splits large log batches at record boundaries without changing order or trace links', function () {
+    $transport = new class($this->transport) implements Transport
+    {
+        public array $sizes = [];
+
+        public function __construct(private FakeTransport $fake) {}
+
+        public function send(string $json, string $signal = self::TRACES): void
+        {
+            if ($signal === self::LOGS) {
+                $this->sizes[] = strlen($json);
+            }
+
+            $this->fake->send($json, $signal);
+        }
+    };
+    app()->instance(Transport::class, $transport);
+
+    Route::get('/large-batch', function () {
+        $exception = new RuntimeException(str_repeat('x', 4000));
+        $context = str_repeat('ñ', 4025);
+        $body = str_repeat('a', 8096)."\nΩ";
+        foreach (range(1, 1000) as $i) {
+            Event::dispatch(new MessageLogged('info', "$i:$body", ['detail' => $context, 'exception' => $exception]));
+        }
+
+        return 'ok';
+    });
+
+    $this->get('/large-batch')->assertOk();
+    $this->app->terminate();
+
+    expect($transport->sizes)->toHaveCount(2)
+        ->and(max($transport->sizes))->toBeLessThanOrEqual(16 * 1024 * 1024);
+
+    $root = $this->transport->roots()[0];
+    $logs = $this->transport->logs();
+    $ids = array_map(fn ($record) => (int) $record['body']['stringValue'], $logs);
+
+    expect($ids)->toBe(range(1, 1000))
+        ->and(array_unique(array_column($logs, 'traceId')))->toBe([$root['traceId']])
+        ->and(array_unique(array_column($logs, 'spanId')))->toBe([$root['spanId']])
+        ->and($logs[999]['body']['stringValue'])->toEndWith("\nΩ");
+});
+
+it('counts and skips an oversized record without losing neighbouring logs', function () {
+    Route::get('/too-large', function () {
+        Log::info('First');
+        $tracer = app(Tracer::class);
+        $tracer->recordLog(['body' => ['stringValue' => str_repeat('x', 16 * 1024 * 1024)]], $tracer->current());
+        Log::info('Last');
+
+        return 'ok';
+    });
+
+    $this->get('/too-large')->assertOk();
+    app(Tracer::class)->flushLogs();
+
+    expect($this->transport->roots()[0]['attrs']['owl.logs.dropped'] ?? null)->toBe(1)
+        ->and($this->transport->logPayloads)->toHaveCount(1)
+        ->and(array_column(array_column($this->transport->logs(), 'body'), 'stringValue'))->toBe(['First', 'Last']);
+});
+
+it('still flushes 1000 small records and ignores an empty flush', function () {
+    for ($i = 0; $i < 999; $i++) {
+        Event::dispatch(new MessageLogged('info', 'Small', []));
+    }
+
+    expect($this->transport->logPayloads)->toBeEmpty();
+
+    Event::dispatch(new MessageLogged('info', 'Last', []));
+    expect($this->transport->logPayloads)->toHaveCount(1);
+
+    app(Tracer::class)->flushLogs();
+    expect($this->transport->logPayloads)->toHaveCount(1)
+        ->and($this->transport->logs())->toHaveCount(1000);
+});
+
+it('isolates an unencodable log without throwing into the host', function () {
+    Route::get('/invalid-log', function () {
+        $tracer = app(Tracer::class);
+        $tracer->recordLog(['attributes' => [INF]], $tracer->current());
+        Log::info('Still here');
+
+        return 'ok';
+    });
+
+    $this->get('/invalid-log')->assertOk();
+
+    expect($this->transport->roots()[0]['attrs']['owl.logs.dropped'])->toBe(1)
+        ->and($this->transport->logs())->toHaveCount(1)
+        ->and($this->transport->logs()[0]['body']['stringValue'])->toBe('Still here');
 });

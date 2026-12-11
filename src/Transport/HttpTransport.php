@@ -16,7 +16,8 @@ final class HttpTransport implements Transport
     /** Seconds to stop sending after a failure, so a down collector doesn't slow every execution. */
     private const BACKOFF_SECONDS = 30;
 
-    private float $pausedUntil = 0;
+    /** @var array<string, float> */
+    private array $pausedUntil = [];
 
     private bool $warned = false;
 
@@ -32,7 +33,7 @@ final class HttpTransport implements Transport
     {
         $url = $this->url($signal);
 
-        if (microtime(true) < $this->pausedUntil) {
+        if (microtime(true) < ($this->pausedUntil[$signal] ?? 0)) {
             return;
         }
 
@@ -48,9 +49,10 @@ final class HttpTransport implements Transport
                 return;
             }
 
-            $this->failed($url, "HTTP {$response->status()}");
+            // A rejected payload says nothing about the next batch or the other signal.
+            $this->failed($signal, "HTTP {$response->status()}", backoff: $response->status() !== 413);
         } catch (Throwable $e) {
-            $this->failed($url, $e->getMessage());
+            $this->failed($signal, $e->getMessage());
         }
     }
 
@@ -59,9 +61,11 @@ final class HttpTransport implements Transport
         return rtrim($this->endpoint, '/')."/v1/{$signal}";
     }
 
-    private function failed(string $url, string $reason): void
+    private function failed(string $signal, string $reason, bool $backoff = true): void
     {
-        $this->pausedUntil = microtime(true) + self::BACKOFF_SECONDS;
+        if ($backoff) {
+            $this->pausedUntil[$signal] = microtime(true) + self::BACKOFF_SECONDS;
+        }
 
         if ($this->warned) {
             return;
@@ -70,7 +74,7 @@ final class HttpTransport implements Transport
         $this->warned = true;
 
         try {
-            Log::debug("[owl] Could not ship telemetry to {$url}: {$reason}");
+            Log::debug("[owl] Could not ship telemetry to {$this->url($signal)}: {$reason}");
         } catch (Throwable) {
             //
         }

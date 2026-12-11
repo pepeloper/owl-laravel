@@ -55,24 +55,22 @@ final class ScheduledTaskRecorder
             return;
         }
 
-        $failedCommand = $event->task->exitCode !== null
-            && $event->task->exitCode !== 0
-            && ! $event->task->runInBackground;
-
-        $this->tracer->guard(function () use ($execution, $event, $failedCommand) {
+        if ($event->task->runInBackground) {
+            // The monitor needs the launch time even if the command takes hours to finish.
             $execution->root->setAttributes([
-                'owl.task.status' => $failedCommand ? 'failed' : 'processed',
-                'process.exit.code' => $event->task->exitCode,
+                'owl.execution.type' => 'scheduled_task_dispatch',
+                'owl.task.status' => 'dispatched',
             ]);
+            $this->tracer->finish();
 
-            if ($failedCommand) {
-                $execution->fail("Exit code {$event->task->exitCode}");
-            }
-        });
+            return;
+        }
+
+        $this->recordResult($execution, $event->task->exitCode);
 
         // ScheduleRunCommand throws right after ScheduledTaskFinished when a
         // foreground command exits non-zero; linger so ScheduledTaskFailed attaches to it.
-        if ($failedCommand) {
+        if ($event->task->exitCode !== null && $event->task->exitCode !== 0) {
             $this->tracer->finishAndLinger();
 
             return;
@@ -95,16 +93,27 @@ final class ScheduledTaskRecorder
                 Execution::SCHEDULED_TASK,
                 $this->name($task),
                 SpanKind::INTERNAL,
-                $this->attributes($task) + [
-                    'owl.task.status' => 'processed',
-                    'process.exit.code' => $task->exitCode,
-                ],
+                $this->attributes($task) + ['owl.task.background' => true],
                 $now,
             );
+            $this->recordResult($execution, $task->exitCode);
             $execution->root->end = $now;
 
             $this->tracer->finish();
         });
+    }
+
+    private function recordResult(Execution $execution, ?int $exitCode): void
+    {
+        $failed = $exitCode !== null && $exitCode !== 0;
+        $execution->root->setAttributes([
+            'owl.task.status' => $failed ? 'failed' : 'processed',
+            'process.exit.code' => $exitCode,
+        ]);
+
+        if ($failed) {
+            $execution->fail("Exit code {$exitCode}");
+        }
     }
 
     public function failed(ScheduledTaskFailed $event): void

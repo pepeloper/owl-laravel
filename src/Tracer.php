@@ -17,6 +17,9 @@ final class Tracer
     /** Buffered log records are shipped once this many are waiting. */
     private const LOG_BATCH_SIZE = 1000;
 
+    /** The panel's OTLP request body limit, including the resource and scope. */
+    private const MAX_LOG_BATCH_BYTES = 16 * 1024 * 1024;
+
     private ?Execution $current = null;
 
     /**
@@ -36,6 +39,10 @@ final class Tracer
 
     /** @var list<array<string, mixed>> OTLP log records waiting to be shipped. */
     private array $logs = [];
+
+    private int $logBytes = 0;
+
+    private ?int $logCapacity = null;
 
     /** True while Owl itself is shipping data (so its own logs are not recorded). */
     private bool $sending = false;
@@ -103,16 +110,36 @@ final class Tracer
      */
     public function recordLog(array $record, ?Execution $execution = null): void
     {
-        if ($execution !== null) {
-            if ($execution->logs >= $this->maxLogs) {
-                $execution->droppedLogs++;
+        if ($execution !== null && $execution->logs >= $this->maxLogs) {
+            $execution->droppedLogs++;
 
-                return;
+            return;
+        }
+
+        // Budget for the empty envelope once, then include each record and its separating comma.
+        $bytes = $this->guard(function () use ($record) {
+            $this->logCapacity ??= self::MAX_LOG_BATCH_BYTES - strlen($this->encoder->logsJson([]));
+
+            return $this->encoder->logRecordBytes($record);
+        });
+
+        if ($bytes === null || $bytes > $this->logCapacity) {
+            if ($execution !== null) {
+                $execution->droppedLogs++;
             }
 
+            return;
+        }
+
+        if ($this->logs !== [] && $this->logBytes + 1 + $bytes > $this->logCapacity) {
+            $this->flushLogs();
+        }
+
+        if ($execution !== null) {
             $execution->logs++;
         }
 
+        $this->logBytes += $bytes + ($this->logs === [] ? 0 : 1);
         $this->logs[] = $record;
 
         if (count($this->logs) >= self::LOG_BATCH_SIZE) {
@@ -128,6 +155,7 @@ final class Tracer
 
         $records = $this->logs;
         $this->logs = [];
+        $this->logBytes = 0;
 
         $this->send(fn () => $this->encoder->logsJson($records), Transport::LOGS);
     }

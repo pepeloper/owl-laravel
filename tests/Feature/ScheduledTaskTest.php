@@ -1,13 +1,16 @@
 <?php
 
+use Illuminate\Console\Events\ScheduledBackgroundTaskFinished;
 use Illuminate\Console\Events\ScheduledTaskFailed;
 use Illuminate\Console\Events\ScheduledTaskFinished;
 use Illuminate\Console\Events\ScheduledTaskSkipped;
 use Illuminate\Console\Events\ScheduledTaskStarting;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Console\Scheduling\ScheduledTaskSkipReason;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Pepeloper\Owl\Tracer;
 
 it('traces a scheduled task with its cron, timezone, flags and queries', function () {
     $schedule = app(Schedule::class);
@@ -123,3 +126,56 @@ it('records why a scheduled task was skipped', function () {
             'owl.task.skip_reason' => ScheduledTaskSkipReason::ConditionNotMet->value,
         ]);
 })->skip(! enum_exists(ScheduledTaskSkipReason::class), 'Laravel 12 has no skip reasons');
+
+it('records the background launch for monitoring and a single terminal execution', function (int $code) {
+    $makeTask = fn () => app(Schedule::class)->command('app:sync')
+        ->everyFiveMinutes()->timezone('Europe/Madrid')->runInBackground();
+
+    $task = $makeTask();
+    Event::dispatch(new ScheduledTaskStarting($task));
+    Event::dispatch(new ScheduledTaskFinished($task, 0.1));
+
+    $launch = $this->transport->roots();
+    expect(app(Tracer::class)->current())->toBeNull()
+        ->and($launch)->toHaveCount(1)
+        ->and($launch[0]['attrs'])->toMatchArray([
+            'owl.execution.type' => 'scheduled_task_dispatch',
+            'owl.task.status' => 'dispatched',
+            'owl.task.mutex' => $task->mutexName(),
+            'owl.task.expression' => '*/5 * * * *',
+            'owl.task.timezone' => 'Europe/Madrid',
+        ])->not->toHaveKey('process.exit.code');
+
+    // Laravel calls schedule:finish in a fresh process with only the mutex and exit code.
+    $this->withOwlConfig([]);
+    $makeTask();
+    Artisan::call('schedule:finish', ['id' => $task->mutexName(), 'code' => $code]);
+
+    $roots = $this->transport->roots();
+    expect($roots)->toHaveCount(1)
+        ->and($roots[0]['attrs'])->toMatchArray([
+            'owl.execution.type' => 'scheduled_task',
+            'owl.task.status' => $code === 0 ? 'processed' : 'failed',
+            'owl.task.background' => true,
+            'owl.task.mutex' => $task->mutexName(),
+            'owl.task.expression' => '*/5 * * * *',
+            'owl.task.timezone' => 'Europe/Madrid',
+            'process.exit.code' => $code,
+        ])
+        ->and($roots[0]['status']['code'])->toBe($code === 0 ? 0 : 2)
+        ->and($roots[0]['startTimeUnixNano'])->toBe($roots[0]['endTimeUnixNano'])
+        ->and(app(Tracer::class)->current())->toBeNull();
+})->with([0, 1]);
+
+it('leaves an unrelated execution alone when a background task finishes', function () {
+    $other = app(Schedule::class)->command('app:foreground');
+    $background = app(Schedule::class)->command('app:sync')->runInBackground();
+
+    Event::dispatch(new ScheduledTaskStarting($other));
+    Event::dispatch(new ScheduledTaskFinished($background, 0.1));
+    Event::dispatch(new ScheduledBackgroundTaskFinished($background));
+    Event::dispatch(new ScheduledTaskFinished($other, 0.5));
+
+    expect($this->transport->roots())->toHaveCount(1)
+        ->and($this->transport->roots()[0]['name'])->toBe('app:foreground');
+});

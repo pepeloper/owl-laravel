@@ -70,6 +70,14 @@ final class Encoder
     }
 
     /**
+     * @param  array<string, mixed>  $record
+     */
+    public function logRecordBytes(array $record): int
+    {
+        return strlen(self::encode($record));
+    }
+
+    /**
      * @return array{attributes: list<array{key: string, value: array<string, string|float|bool>}>}
      */
     private function resource(): array

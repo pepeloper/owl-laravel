@@ -105,6 +105,8 @@ Jobs on the `sync` connection that run inside a request, command or job are part
 
 Root span of kind `INTERNAL`, named after the task's description or normalized Artisan command, with `owl.execution.type=scheduled_task`, `owl.task.expression`, `owl.task.timezone`, `owl.task.mutex`, `owl.task.status` (`processed`, `failed` or `skipped`), and the scheduler flags (`without_overlapping`, `on_one_server`, `run_in_background`, `even_in_maintenance_mode`). Failed tasks attach their exception and set status `ERROR`.
 
+For background tasks, upgrade the panel first so missed-run monitoring recognizes the launch signal (a span with `owl.execution.type=scheduled_task_dispatch` and `owl.task.status=dispatched`). Only the separate `schedule:finish` process reports a `scheduled_task` execution. It sets `owl.task.background=true`, records `process.exit.code` and marks non-zero exits as failed. Laravel passes no start time to this process, so the completion has zero duration. Older panels see only the completion and may report a missed run while a long command is still running.
+
 ### Artisan commands
 
 Root span of kind `INTERNAL`, named after the command, with `owl.execution.type=command` and `process.exit.code`. A non-zero exit code sets status `ERROR`.
@@ -160,7 +162,7 @@ Each execution keeps at most `max_spans` child spans (500), `max_events` excepti
 
 ## Privacy
 
-- Query bindings are never sent: `db.query.text` keeps the `?` placeholders. `QueryException` messages are rebuilt without the bindings.
+- Query bindings are never sent: `db.query.text` keeps the `?` placeholders. `QueryException` messages are rebuilt from the connection name and SQL template. Driver messages are omitted from the exception chain because they can repeat a rejected value.
 - Request and response bodies and query strings are never sent.
 - Request headers are sent, but the values of `cookie`, `authorization`, `proxy-authorization`, `x-csrf-token`, `x-xsrf-token` and `php-auth-pw` (or whatever `redact_headers` lists) are replaced with `[N bytes redacted]`. Values are cut at 2 KB and the whole object at 8 KB.
 - Cache values and mail contents are never sent, only cache keys and class names.
@@ -171,7 +173,7 @@ Each execution keeps at most `max_spans` child spans (500), `max_events` excepti
 
 ## Delivery
 
-One POST per execution to `/v1/traces`, plus one to `/v1/logs` when log records are waiting, with a 1 second connect timeout and a 2 second total timeout. Owl never throws into your app. If the collector is unreachable it logs a single `debug` message and stops trying for 30 seconds.
+Each execution sends one POST to `/v1/traces`. Log batches go to `/v1/logs` in order, split at record boundaries to keep each JSON body within 16 MiB. Both use a 1 second connect timeout and a 2 second total timeout. Owl never throws into your app. If the collector is unreachable Owl logs a single `debug` message and pauses the affected signal for 30 seconds. An HTTP 413 response discards only the rejected batch.
 
 Owl uses its own HTTP client instance, so its calls don't show up as outgoing HTTP spans and are not affected by `Http::fake()` or `Http::preventStrayRequests()` in your tests.
 

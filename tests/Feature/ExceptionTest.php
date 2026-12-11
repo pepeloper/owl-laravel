@@ -106,3 +106,27 @@ it('strips bindings from query exception messages', function () {
         ->and($message)->toContain('email = ?')
         ->and($message)->not->toContain('secret@example.com');
 });
+
+it('keeps rejected values out of the exception and its cause chain', function (bool $wrapped) {
+    $value = bin2hex(random_bytes(12));
+    $driver = new PDOException("Duplicate entry '$value'");
+    $query = new QueryException('main', 'insert into accounts values (?)', [$value], $driver);
+
+    report($wrapped ? new RuntimeException('Insert failed: '.$query->getMessage(), previous: $query) : $query);
+
+    $event = $this->transport->roots()[0]['events'][0]['attrs'];
+
+    expect($event['exception.type'])->toBe($wrapped ? RuntimeException::class : QueryException::class)
+        ->and($event['exception.message'])->toContain('main', 'insert into accounts values (?)')
+        ->and($event['exception.stacktrace'])->toContain('Caused by: PDOException')
+        ->and(json_encode($event))->not->toContain($value);
+})->with([false, true]);
+
+it('retains the original messages of unrelated exception chains', function () {
+    report(new RuntimeException('Order failed', previous: new LogicException('Payment failed')));
+
+    $event = $this->transport->roots()[0]['events'][0]['attrs'];
+
+    expect($event['exception.message'])->toBe('Order failed')
+        ->and($event['exception.stacktrace'])->toContain('Caused by: LogicException: Payment failed');
+});
